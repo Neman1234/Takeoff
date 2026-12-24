@@ -433,7 +433,7 @@ class Controller:
             m = await self.commands.get()
             if m["type"] == "done":
                 if job.mode == "dry-run":
-                    self._finish("Dry run: nothing was changed. Right-click here and choose Own cursor to do it for real.")
+                    self._finish("Dry run: nothing was changed. Choose Own cursor in Settings to do it for real.")
                     return
                 self._finish(m["summary"] or ("Done" if not self.said else ""), speak=not self.said)
                 return
@@ -498,6 +498,8 @@ class Controller:
                 return True, f"dry run: {cmd.public()}{asks}"
             if verdict.action == safety.CONFIRM and not await self._confirm(verdict.reason, job):
                 return False, "declined by the user"
+            if verdict.action == safety.CONFIRM and self.ui.make_way(job.hwnd):  # it came forward to ask
+                await asyncio.sleep(0.08)
             self.ui.state(ACTING)
             self.ui.message(cmd.public())
             note = await self.executor.call(self.executor.perform, cmd, job, target)

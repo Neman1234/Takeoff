@@ -16,15 +16,11 @@ Window {
     readonly property var open: { app.revision; return chat ? app.chat(chat) : null }
     onOpenChanged: if (page === "chat" && (!open || !open.id)) page = "home"
 
-    onClosing: (e) => { e.accepted = false; app.shrink() }
+    onClosing: app.quit()
 
     Item {
         id: everything
         anchors.fill: parent
-        opacity: app.expanded ? 1 : 0
-        scale: app.expanded || Look.calm ? 1 : 0.985
-        Behavior on opacity { NumberAnimation { duration: Look.normal; easing.bezierCurve: Look.easeOut } }
-        Behavior on scale { NumberAnimation { duration: Look.normal; easing.bezierCurve: Look.easeOut } }
 
         Rectangle {
             anchors.fill: parent

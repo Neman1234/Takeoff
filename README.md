@@ -32,8 +32,9 @@ Free Gemini keys: <https://aistudio.google.com/apikey>.
 | Speak while Takeoff is talking | It goes quiet, pauses and listens |
 | Press Ctrl+Space during a task | Pauses it. Say something new to replace it, "continue" to resume, or "stop" |
 | Click Stop, or press Esc twice within a second | Stops everything |
-| Click the pill | Opens the window, which stays open while Takeoff works. Closing it with X shrinks it to the pill |
-| Right-click the pill or tray icon | Modes, typed requests, quit |
+| Minimize the window | Takeoff keeps running and Ctrl+Space still works |
+| Close the window (X) | Turns Takeoff off |
+| Right-click the tray icon | Modes, typed requests, quit |
 
 **Chats.** Each request is saved with its result and steps in `%USERPROFILE%\.takeoff\history.json`, on this PC only. Open one to read it, run it again or delete it. Settings can delete them all, or turn saving off.
 
@@ -66,7 +67,7 @@ client (takeoff/client)                         brain (takeoff/brain)
   microphone                         ─audio───▶   planner: one command per line
   instant commands, safety gate      ◀─command─   each line sent as it completes
   mouse, keyboard, accessibility     ─result──▶   next turn
-  window, pill, spoken replies                    ws://127.0.0.1:8765, token required
+  window, spoken replies                          ws://127.0.0.1:8765, token required
 ```
 
 The window's controls are read while you are still talking, so planning starts when you let go. The safety gate runs in the client, immediately before each action, and judges the real control under it.

@@ -97,7 +97,7 @@ Flickable {
             title: "Shortcuts"; note: "Hold Ctrl+Space to talk. Press it during a task to pause. Press Esc twice to stop everything."
         }
         Option {
-            title: "Quit Takeoff"; note: "Closing the window only shrinks it to the pill. This turns Takeoff off."
+            title: "Quit Takeoff"; note: "Turns Takeoff off, just like closing the window. Minimize it to keep Ctrl+Space working."
             Btn { text: "Quit"; onFired: app.quit() }
         }
     }

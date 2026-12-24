@@ -1,4 +1,4 @@
-"""The companion window, the mini pill and the tray icon.
+"""The companion window and the tray icon.
 
 `Bridge` (in hud.py) carries updates from the controller thread; `App` is what
 the QML files in ui/ see as `app`.
@@ -31,7 +31,6 @@ MODES = [
 LABELS = {"Idle": "Ready", "Listening": "Listening", "Thinking": "Thinking", "Acting": "Working",
           "Paused": "Needs your OK"}
 REST = "Hold Ctrl+Space and speak"
-PILL_H = 76
 
 
 def day_name(at: float) -> str:
@@ -86,16 +85,15 @@ class App(QObject):
     changed = Signal()
     level_changed = Signal()
     settings_changed = Signal()
-    expanded_changed = Signal()
+    open_asked = Signal()
     chats_changed = Signal()
     quit_asked = Signal()
-    menu_asked = Signal()
 
     def __init__(self, bridge: Bridge, settings: dict, controller, history: History):
         super().__init__()
         self.settings, self.controller, self.history, self.bridge = settings, controller, history, bridge
         self._state, self._message, self._error, self._question = "Idle", "Starting", False, ""
-        self._level, self._expanded, self._revision = 0.0, False, 0
+        self._level, self._revision = 0.0, 0
         self._current: dict | None = None
         self.model = Chats(history, self)
         self.quiet = QTimer(self, singleShot=True, interval=8000)
@@ -170,7 +168,6 @@ class App(QObject):
     isError = Property(bool, lambda s: s._error, notify=changed)
     question = Property(str, lambda s: s._question, notify=changed)
     level = Property(float, lambda s: s._level, notify=level_changed)
-    expanded = Property(bool, lambda s: s._expanded, notify=expanded_changed)
     mode = Property(str, lambda s: s.settings["mode"], notify=settings_changed)
     modeName = Property(str, lambda s: next(m["name"] for m in MODES if m["id"] == s.settings["mode"]),
                         notify=settings_changed)
@@ -203,17 +200,7 @@ class App(QObject):
 
     @Slot()
     def expand(self) -> None:
-        self._expanded = True
-        self.expanded_changed.emit()  # also when open: it may be minimized or behind something
-
-    @Slot()
-    def shrink(self) -> None:
-        self._set_expanded(False)
-
-    def _set_expanded(self, on: bool) -> None:
-        if on != self._expanded:
-            self._expanded = on
-            self.expanded_changed.emit()
+        self.open_asked.emit()
 
     def _save(self, key: str, value) -> None:
         self.settings[key] = value
@@ -262,14 +249,6 @@ class App(QObject):
     def request(self, text: str) -> None:
         self.controller.post(self.controller.type_request, text)
 
-    @Slot(int, int)
-    def pillMoved(self, x: int, y: int) -> None:
-        self._save("pos", [x, y])
-
-    @Slot()
-    def openMenu(self) -> None:
-        self.menu_asked.emit()
-
     @Slot()
     def quit(self) -> None:
         self.quit_asked.emit()
@@ -292,15 +271,10 @@ class Companion:
         self.engine = QQmlApplicationEngine()
         self.engine.rootContext().setContextProperty("app", self.app)
         self.engine.rootContext().setContextProperty("calmMotion", animations_off())
-        self.main, self.pill = self._load("Main.qml"), self._load("Pill.qml")
+        self.main = self._load("Main.qml")
 
-        self.main_at: QPoint | None = None  # where the user left the window
-        self.app.expanded_changed.connect(self._swap)
-        # Each window fades out before it is hidden.
-        self.hide_main = QTimer(singleShot=True, interval=200)
-        self.hide_main.timeout.connect(lambda: self.app.expanded or self.main.hide())
-        self.hide_pill = QTimer(singleShot=True, interval=200)
-        self.hide_pill.timeout.connect(lambda: self.app.expanded and self.pill.hide())
+        self.app.open_asked.connect(self._forward)
+        bridge.confirm_changed.connect(self._asked)
 
         icon = QIcon(str(UI / "takeoff.ico"))
         qt.setWindowIcon(icon)
@@ -311,7 +285,6 @@ class Companion:
         self.tray.activated.connect(
             lambda why: self.app.expand() if why == QSystemTrayIcon.ActivationReason.Trigger else None)
         self._menu()
-        self.app.menu_asked.connect(lambda: self.menu.popup(QCursor.pos()))
         self.app.quit_asked.connect(qt.quit)
         self.app.settings_changed.connect(self._sync_menu)
 
@@ -352,63 +325,33 @@ class Companion:
             return
         self.app.setMode(mode)
 
-    def show(self, expanded: bool = True) -> None:
-        self.app._set_expanded(expanded)
-        if not expanded:
-            self._show_pill()
+    def show(self) -> None:
+        area = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
+        self.main.setPosition(area.center() - QPoint(self.main.width() // 2, self.main.height() // 2))
+        self._forward()
         self.tray.show()
 
-    def _swap(self) -> None:
-        if self.app.expanded:
-            self.hide_main.stop()
-            if self.main.windowState() == Qt.WindowState.WindowMinimized:
-                self.main.showNormal()
-            self.main.show()
-            if self.main_at is None:  # the first time: the middle of the screen in use
-                area = (QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()).availableGeometry()
-                self.main_at = area.center() - QPoint(self.main.width() // 2, self.main.height() // 2)
-            if self.main.windowState() == Qt.WindowState.WindowNoState:
-                self.main.setPosition(self.main_at)  # Windows may pick another screen after a hide
-            self.bridge.window = int(self.main.winId())
-            self.main.raise_()
-            self.main.requestActivate()
-            self._cover()
-            self.hide_pill.start()
-        else:
-            self.hide_pill.stop()
-            self.bridge.window = 0
-            if self.main.windowState() == Qt.WindowState.WindowNoState:
-                self.main_at = self.main.position()
-            self._show_pill()
-            self.hide_main.start()
+    def _forward(self) -> None:
+        if self.main.windowState() == Qt.WindowState.WindowMinimized:
+            self.main.showNormal()
+        self.main.show()
+        self.bridge.window = int(self.main.winId())
+        self.main.raise_()
+        self.main.requestActivate()
+        self._cover()
 
-    def _show_pill(self) -> None:
-        if not self.pill.isVisible():
-            self._place()
-            self.pill.show()
-        hwnd = int(self.pill.winId())
-        win32.never_activate(hwnd)
-        win32.hide_from_capture(hwnd)  # never in screenshots, never triggers the change gate
-
-    def _place(self) -> None:
-        """Where it was left, if that is still on a screen; else low in the middle."""
-        width, pos = self.pill.width(), self.settings["pos"]
-        if isinstance(pos, list) and len(pos) == 2 and all(isinstance(v, int) for v in pos):
-            for screen in QGuiApplication.screens():
-                area = screen.availableGeometry()
-                if area.contains(QPoint(pos[0] + width // 2, pos[1] + 20)):
-                    x = max(area.left(), min(pos[0], area.right() - width))
-                    y = max(area.top(), min(pos[1], area.bottom() - PILL_H))
-                    self.pill.setPosition(x, y + PILL_H - self.pill.height())
-                    return
-        area = QGuiApplication.primaryScreen().availableGeometry()
-        self.pill.setPosition(area.center().x() - width // 2, area.bottom() - self.pill.height() - 24)
+    def _asked(self, text: str) -> None:
+        """A question must not wait unseen behind the app Takeoff is working in."""
+        if text:
+            self.main.setProperty("page", "home")
+            win32.step_forward(int(self.main.winId()))
 
     def close(self) -> None:
-        """The windows go before the data they show."""
+        """The window goes before the data it shows."""
         self.tray.hide()
         self.ghost.close()
-        self.main = self.pill = None
+        self.bridge.window = 0
+        self.main = None
         shiboken6.delete(self.engine)
 
     def _cover(self) -> None:

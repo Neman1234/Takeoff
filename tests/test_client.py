@@ -369,7 +369,7 @@ def companion(qt, monkeypatch, tmp_path):
     fake.post = lambda fn, *a: posted.append((fn, *a))
     fake.keys = type("K", (), {"window": 0})()
     bridge = Bridge()
-    settings = {"mode": "background", "drive_ok": False, "speak": False, "history": True, "pos": None}
+    settings = {"mode": "background", "drive_ok": False, "speak": False, "history": True}
     c = cp.Companion(qt, bridge, settings, fake)
     c.posted, c.bridge = posted, bridge
     yield c
@@ -386,34 +386,62 @@ def test_stop_is_always_there_and_works_on_press(qt, companion):
     from PySide6.QtCore import QPointF, Qt
     from PySide6.QtTest import QTest
 
-    companion.show(expanded=False)
-    stop = find(companion.pill, "pillStop")
+    companion.show()
+    stop = find(companion.main, "mainStop")
     assert stop.isVisible() and not stop.isEnabled()
     for state in ("Listening", "Thinking", "Acting", "Paused"):
         companion.bridge.state(state)
         assert stop.isEnabled()
     QTest.qWait(50)
     spot = stop.mapToScene(QPointF(stop.width() / 2, stop.height() / 2)).toPoint()
-    QTest.mousePress(companion.pill, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+    QTest.mousePress(companion.main, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
     assert companion.posted == [("stop_all", "Stopped")]  # before the button is released
-    QTest.mouseRelease(companion.pill, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
+    QTest.mouseRelease(companion.main, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot)
     assert len(companion.posted) == 1
 
 
-def test_window_shrinks_to_the_pill(qt, companion):
+def test_closing_quits_and_minimizing_does_not(qt, companion):
     from PySide6.QtTest import QTest
 
+    quits = []
+    companion.app.quit_asked.disconnect()
+    companion.app.quit_asked.connect(lambda: quits.append(1))
     companion.show()
-    QTest.qWait(300)
-    assert companion.main.isVisible() and not companion.pill.isVisible()
-    companion.main.setPosition(130, 140)
+    companion.main.showMinimized()
+    QTest.qWait(200)
+    assert quits == []
+    companion.app.expand()  # the taskbar, the tray or the desktop icon
+    QTest.qWait(200)
+    assert not win32.user32.IsIconic(int(companion.main.winId()))
     companion.main.close()
-    QTest.qWait(350)
-    assert companion.pill.isVisible() and not companion.main.isVisible()
-    companion.app.expand()
-    assert companion.main.position().toTuple() == (130, 140)  # back where it was
-    QTest.qWait(300)
-    assert companion.main.isVisible() and not companion.pill.isVisible()
+    assert quits == [1]
+
+
+def test_a_question_brings_the_window_forward(qt, companion):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+
+    companion.show()
+    companion.main.setProperty("page", "settings")
+    other = QWidget()
+    other.setGeometry(companion.main.geometry())
+    other.show()
+    QTest.qWait(200)
+    hwnd, main = int(other.winId()), int(companion.main.winId())
+    companion.bridge.make_way(hwnd)
+    QTest.qWait(100)
+    order = win32.top_windows()
+    assert order.index(main) > order.index(hwnd)
+    companion.bridge.confirm("send it")
+    QTest.qWait(150)
+    order = win32.top_windows()
+    assert order.index(main) < order.index(hwnd) and companion.main.property("page") == "home"
+    companion.main.showMinimized()
+    QTest.qWait(200)
+    companion.bridge.confirm("send it")
+    QTest.qWait(150)
+    assert not win32.user32.IsIconic(main)
+    other.close()
 
 
 def test_window_stays_full_size_while_working(qt, companion):
@@ -434,7 +462,7 @@ def test_window_stays_full_size_while_working(qt, companion):
     for state in ("Thinking", "Acting", "Idle"):
         companion.bridge.state(state)
         QTest.qWait(80)
-        assert companion.main.isVisible() and companion.main.size() == size and not companion.pill.isVisible()
+        assert companion.main.isVisible() and companion.main.size() == size
     order = win32.top_windows()
     assert order.index(main) > order.index(hwnd)
     assert companion.bridge.make_way(hwnd) is False  # already out of the way

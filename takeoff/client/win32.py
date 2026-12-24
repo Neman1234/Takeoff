@@ -338,6 +338,14 @@ def step_behind(hwnd: int, other: int) -> bool:
     return True
 
 
+def step_forward(hwnd: int) -> None:
+    """Bring our window to the top, restored if minimized, without taking the focus."""
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 4)
+    for after in (-1, -2):  # topmost and back: the way past the limits on background programs
+        user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+
 def click_through(hwnd: int) -> None:
     style = user32.GetWindowLongPtrW(hwnd, -20)
     user32.SetWindowLongPtrW(hwnd, -20, style | 0x08000000 | 0x80 | 0x80000 | 0x20)

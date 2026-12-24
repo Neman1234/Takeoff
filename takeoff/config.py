@@ -144,7 +144,7 @@ def load_token() -> str:
 
 
 def load_settings() -> dict:
-    settings = {"mode": "dry-run", "drive_ok": False, "speak": True, "history": True, "pos": None}
+    settings = {"mode": "dry-run", "drive_ok": False, "speak": True, "history": True}
     try:
         saved = json.loads(SETTINGS.read_text("utf-8"))
         if isinstance(saved, dict):
