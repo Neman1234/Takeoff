@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Secrets and private data: never upload these
+.env
+.env.*
+!.env.example
+*.log
+history*.json
