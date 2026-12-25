@@ -27,6 +27,8 @@ from .capture import Capture
 from .connectors import ConnectorError, Connectors, NeedsToken
 from .executor import Executor, Halt, Job, Stopped
 from .keys import Keys
+from . import play2048, solver2048
+from .play2048 import Eye, Player, Unplayable
 from .tts import Speaker
 from .voice import VOICES, LiveVoice
 
@@ -96,6 +98,8 @@ class Controller:
         self.executor.on_wait = lambda: ui.message("Waiting for you to pause, so I don't get in your way")
         self.looking = False  # a screenshot is being taken for the planner
         self.game = 0  # the window of the last game, to go on with it later
+        self.game_2048 = False  # that game was 2048
+        self.took_over = False  # 2048 was played here while the planner had the task
         self.capture = Capture(self._on_frame)
         self.keys = Keys(self.executor, lambda e: self.post(self._on_key, e))
         self.mic = Mic(self._on_audio, lambda e: self.post(self._on_mic, e))
@@ -456,6 +460,15 @@ class Controller:
         job, task = self.job, self.task_id
         self.ui.state(THINKING)
         self.executor.hover(job)
+        solo = job.mode != "dry-run" and safety.playing(text) and (
+            play2048.named(text) or (self.game_2048 and job.hwnd == self.game and bool(_KEEP_ON.search(text))))
+        below = 0  # play only once the board holds less than this, so after a new game was started
+        if solo:
+            ended, below = await self._solo_2048(job, text, below, first=True)
+            if ended or self.job is not job:
+                return
+            self.ui.state(THINKING)
+        self.took_over = False
         context = await self._context(job, first=True)
         self.send("task", task=task, text=text, mode=job.mode, context=context)
         broken = 0  # the turn in which a step failed
@@ -472,10 +485,18 @@ class Controller:
                 return
             if m["type"] == "observe":
                 await self._settle(job)
+                if solo:
+                    ended, below = await self._solo_2048(job, text, below)
+                    if ended or self.job is not job:
+                        return
                 self.ui.state(THINKING)
                 context = await self._context(job)
                 await self.executor.call(self.executor.between_steps)
-                self.send("context", task=task, context=context)
+                if self.took_over:  # the planner was let go, so it starts again from here
+                    self.took_over, broken = False, 0
+                    self.send("task", task=task, text=text, mode=job.mode, context=context)
+                else:
+                    self.send("context", task=task, context=context)
                 continue
             if m["turn"] == broken:
                 ok, note = False, "skipped: an earlier step failed"
@@ -494,6 +515,87 @@ class Controller:
                     broken = m["turn"]
             found, self.found = self.found, ""
             self.send("ack", task=task, turn=m["turn"], id=m["id"], ok=ok, msg=note, data=found if ok else "")
+
+    async def _solo_2048(self, job: Job, text: str, below: int, first: bool = False) -> tuple[bool, int]:
+        """Play 2048 without the planner, if its board can be seen. Returns (the task
+        has ended, below). The planner stays in charge of menus and new games."""
+        call = self.executor.call
+        eye = Eye(job.hwnd)
+
+        def press(move: str) -> None:
+            for left in (2, 1, 0):
+                try:
+                    return self.executor.move_key(Command("press", keys=(move,)), job)
+                except RuntimeError:  # Windows sometimes refuses to bring a window forward
+                    if not left or not win32.user32.IsWindow(job.hwnd):
+                        raise
+                    job.halt.sleep(0.5)
+
+        player = Player(eye, press, job.halt.sleep)
+        goal, limit = play2048.wishes(text)
+        try:
+            if first and self.ui.make_way(job.hwnd):
+                await asyncio.sleep(0.08)
+            board = await call(player.start, 0.0 if first else 2.0)
+            if board is None and first and "2048" not in win32.title(job.hwnd):
+                command = Command("open", text=play2048.URL)
+                ok, _ = await self._execute(command, job, None)
+                if self.job is not job:
+                    return True, below
+                self._record(command, ok)
+                if not ok:
+                    return False, below
+                eye.hwnd = job.hwnd
+                self.ui.message("Waiting for the game to load")
+                board = await call(player.start, play2048.LOAD_S)
+            if board is None:
+                return False, below
+            self.game, self.game_2048 = job.hwnd, True
+            stuck = not solver2048.best_move(board)
+            if first and (stuck or (play2048.fresh(text) and play2048.total(board) > 8)):
+                return False, play2048.total(board)  # the planner starts a new game first
+            if stuck or (below and play2048.total(board) >= below):
+                return False, below
+            if goal and max(board) >= goal:
+                goal = 0
+            if not goal and max(board) < 11:
+                goal = 11
+            self.send("cancel")  # a game can take many minutes: the planner must not wait for it
+            self.took_over = True
+            self._clock()
+            self.ui.state(ACTING)
+            alive = True
+            while alive and not (goal and max(player.board) >= goal) and not (limit and player.moves >= limit):
+                if player.moves % 10 == 0:
+                    self.ui.message(f"Playing 2048. Best tile {1 << max(player.board)}, {player.moves} moves")
+                await self._unpaused(job)
+                alive = await call(player.step)
+                if self.job is not job:
+                    return True, below
+        except Unplayable as e:
+            log.info("2048: %s after %d moves", e, player.moves)
+            return False, below
+        except Stopped:
+            return True, below
+        except Exception as e:  # e.g. the window was closed
+            log.info("2048 failed: %s: %s", type(e).__name__, e)
+            if self.job is job:
+                self.send("cancel")
+                self._finish(f"I had to stop playing: {e}", error=True)
+            return True, below
+        finally:
+            await call(eye.close)
+        best = 1 << max(player.board)
+        log.info("2048: best tile %d after %d moves", best, player.moves)
+        self.ui.step("press", f"Played {player.moves} moves of 2048", True)
+        if not alive:
+            result = f"Game over. My best tile was {best}, after {player.moves} moves."
+        elif goal and max(player.board) >= goal:
+            result = f"I reached {best} in {player.moves} moves. Say keep playing to go on."
+        else:
+            result = f"I played {player.moves} moves. The best tile is {best}."
+        self._finish(result, speak=True)
+        return True, below
 
     def _record(self, cmd: Command, ok: bool) -> None:
         if cmd.acts or cmd.verb in ("say", "use"):

@@ -93,7 +93,7 @@ class Planner:
             note = "Your last reply had no valid command. Use the command format exactly." if silent else ""
             if turn < turns:
                 await self.send("observe", task=self.id, turn=turn, frame=True)
-                async with asyncio.timeout(20):
+                async with asyncio.timeout(ACK_TIMEOUT_S):  # the user may have paused it
                     context = await self._context.get()
                 if play:
                     await asyncio.sleep(max(0.0, started + PLAY_TURN_S - time.monotonic()))

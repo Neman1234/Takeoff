@@ -64,6 +64,8 @@ They only read, except that GitHub can open an issue or comment, and Takeoff alw
 
 **Confirmations.** Takeoff asks before it sends, deletes, pays, signs in, types into a password field or command line, or closes a window. Click Allow, or hold Ctrl+Space and say yes. Destructive shell commands and browser developer tools are blocked. These checks look for risky words and controls, so they can miss an unusual one: watch it in Drive.
 
+**2048:** say "play 2048", "play 2048 until you get 512" or "keep playing". Takeoff reads the board and picks each move on your PC, without asking the AI. If it cannot see a board, it opens play2048.co. It stops at the 2048 tile; say "keep playing" to go on.
+
 ## Limits and privacy
 
 - **Free limits.** Google lists 300 speech requests a day; the Flash limits for your account are in the AI Studio dashboard. To stretch them, Takeoff sends a text list of the window's controls and adds a screenshot only when that is not enough. It uses Gemini 3.5 Flash-Lite, and Gemini 3.8 Flash as a backup when that is busy or over its limit; speech moves to local Whisper.
