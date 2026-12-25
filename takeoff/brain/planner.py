@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import replace
 from typing import Awaitable, Callable
 
 from ..config import Config
-from ..grammar import LineSplitter, Rejected, parse_line
+from ..grammar import Command, LineSplitter, Rejected, parse_line, quote
 from ..safety import playing
-from . import decide, prompt
+from . import decide, prompt, writer
 from .providers import Provider, ProviderError, with_retry
 
 log = logging.getLogger("takeoff.planner")
-ACK_TIMEOUT_S = 120.0  # includes the user answering a confirmation
+ACK_TIMEOUT_S = 660.0  # includes the user answering a question, or being busy in another window
 MAX_COMMANDS = 25  # per turn
+MAX_FACTS = 12000  # characters of connector results kept for the model
 PLAY_TURNS = 60  # a game needs many short looks; each one is a request
 PLAY_FAILS = 4  # looks in a row in which no move worked, before giving up
 PLAY_TURN_S = 4.5  # at least this long per look, to stay under free per-minute limits
@@ -31,16 +33,26 @@ class Planner:
     """One task. The session feeds `on_ack` and `on_context` from the socket."""
 
     def __init__(self, cfg: Config, provider: Provider, send: Send, frame: Callable[[], bytes | None],
-                 task_id: str, text: str, mode: str, past: list[tuple[str, str]]):
+                 task_id: str, text: str, mode: str, past: list[tuple[str, str]],
+                 last: writer.Document | None = None):
         self.cfg, self.provider, self.send, self.frame = cfg, provider, send, frame
         self.id, self.text, self.mode, self.past = task_id, text, mode, past
+        self.last = last  # the last document written, to change it on request
         self.steps: list[str] = []
+        self.facts: list[tuple[str, str]] = []  # what connectors found: (command, result)
+        self.lookups = 0
         self._acks: dict[tuple[int, int], asyncio.Future] = {}
+        self._asked: dict[tuple[int, int], str] = {}
         self._context: asyncio.Queue[dict] = asyncio.Queue()
 
-    def on_ack(self, turn: int, n: int, ok: bool, msg: str) -> None:
+    def on_ack(self, turn: int, n: int, ok: bool, msg: str, data: str = "") -> None:
         future = self._acks.get((turn, n))
         if future and not future.done():
+            if data and ok:
+                self.lookups += 1
+                self.facts.append((self._asked.get((turn, n), ""), data[:MAX_FACTS]))
+                while sum(len(d) for _, d in self.facts) > MAX_FACTS:
+                    self.facts.pop(0)
             future.set_result((ok, msg))
 
     def on_context(self, context: dict) -> None:
@@ -55,7 +67,8 @@ class Planner:
             started = time.monotonic()
             jpeg = self.frame()
             image = jpeg if jpeg and decide.needs_image(self.cfg, self.text, context, turn, asked, failed) else None
-            user = prompt.build(self.text, self.mode, context, self.steps, self.past, image is not None, note, play)
+            user = prompt.build(self.text, self.mode, context, self.steps, self.past, image is not None, note, play, self.facts)
+            known = self.lookups
             sent, finished, asked = await self._turn(turn, user, image)
             results = await self._results(turn, sent)
             failed = any(not ok for _, ok, _ in results)
@@ -64,7 +77,9 @@ class Planner:
                 # Numbers change every turn, so record what the control was.
                 on = f" ({names[cmd.element]})" if cmd.element in names else ""
                 self.steps.append(f"{cmd.public()}{on} -> {'ok' if ok else 'FAILED'}{': ' + msg if msg else ''}")
-            if finished is not None and not failed:
+            # It has not read what it just looked up yet, so it cannot be finished.
+            if finished is not None and not failed and (
+                    self.lookups == known or sent[-1].verb == "document"):
                 return finished
             if any(msg == "declined by the user" for _, _, msg in results):
                 return "Stopped: you declined a step."
@@ -99,11 +114,11 @@ class Planner:
         t0 = time.perf_counter()
         stream = with_retry(self.provider, status, lambda: self.provider.stream(prompt.SYSTEM, user, image),
                             image is not None)
-        finished, looked = None, False
+        finished, looked, wanted = None, False, None
 
         async def handle(line: str) -> bool:
             """Act on one line; True ends the turn."""
-            nonlocal finished, looked
+            nonlocal finished, looked, wanted
             try:
                 cmd = parse_line(line)
             except Rejected as e:
@@ -115,28 +130,52 @@ class Planner:
             if cmd.verb == "look":
                 looked = True
                 return True
+            if wanted is not None:
+                return False  # it was written for a screen that the document will replace
+            if cmd.verb == "document":
+                wanted = cmd  # written once this reply is complete
+                return False
             n = len(sent)
             self._acks[(turn, n)] = asyncio.get_running_loop().create_future()
             sent.append(cmd)
+            self._asked[(turn, n)] = cmd.public()
             score = await decide.risk(self.cfg, self.provider, self.text, cmd)
             await self.send("cmd", task=self.id, turn=turn, id=n, line=line, risk=score)
             log.info("turn %d +%d ms: %s", turn, (time.perf_counter() - t0) * 1000, cmd.public())
             return len(sent) >= MAX_COMMANDS
 
-        try:
+        async def read() -> None:
             async for piece in stream:
                 for line in splitter.feed(piece):
                     if await handle(line):
-                        return sent, finished, looked
+                        return
             for line in splitter.close():
                 await handle(line)
+
+        try:
+            await read()
         except ProviderError as e:
             if not sent:
                 raise
             log.warning("the stream broke after %d commands: %s", len(sent), e)
         finally:
             await stream.aclose()
+        if wanted is not None:
+            for n in range(len(sent)):  # what was just looked up goes into the document
+                await asyncio.wait_for(asyncio.shield(self._acks[(turn, n)]), ACK_TIMEOUT_S)
+            sent.append(await self._document(turn, len(sent), wanted, status))
         return sent, finished, looked
+
+    async def _document(self, turn: int, n: int, cmd: Command, status) -> Command:
+        if self.mode == "dry-run":
+            title, doc = cmd.text, None
+        else:
+            self.last = await writer.write(self.cfg, self.provider, status, cmd.text, self.text, self.last,
+                                           self.facts)
+            title, doc = self.last.title, self.last.wire()
+        self._acks[(turn, n)] = asyncio.get_running_loop().create_future()
+        await self.send("cmd", task=self.id, turn=turn, id=n, line="document " + quote(title), risk=None, doc=doc)
+        return replace(cmd, text=title)
 
     async def _results(self, turn: int, sent: list) -> list:
         out = []

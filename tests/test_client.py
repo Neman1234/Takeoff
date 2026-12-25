@@ -197,7 +197,7 @@ def control(monkeypatch, tmp_path, fake_input):
     """A controller with no threads, no devices and no speech."""
     monkeypatch.setattr("takeoff.config.HOME", tmp_path)
     monkeypatch.setattr(ex, "Apps", lambda: None)
-    c = ctl.Controller(type("C", (), {"port": 1})(), Ui(), "drive", False)
+    c = ctl.Controller(type("C", (), {"port": 1, "provider": "ollama", "api_key": ""})(), Ui(), "drive", False)
     c.sent, c.ws = [], object()
     c.send = lambda kind, **d: c.sent.append((kind, d))
     c.keys.window = 77
@@ -365,11 +365,15 @@ def companion(qt, monkeypatch, tmp_path):
     monkeypatch.setattr("takeoff.config.HOME", tmp_path)
     monkeypatch.setattr(cp, "save_settings", lambda s: None)
     posted = []
-    fake = type("C", (), {n: n for n in ("stop_all", "answer", "set_mode", "set_speak", "type_request")})()
+    fake = type("C", (), {n: n for n in ("stop_all", "answer", "set_mode", "set_speak", "set_voice", "type_request")})()
+    fake.voices = [{"id": "Aoede", "name": "Aoede", "note": "x"}, {"id": "Puck", "name": "Puck", "note": "y"}]
     fake.post = lambda fn, *a: posted.append((fn, *a))
+    from takeoff.client.connectors import Connectors
+    fake.connect_to, fake.disconnect_from = "connect_to", "disconnect_from"
+    fake.connectors = Connectors(tmp_path / "connectors.json")
     fake.keys = type("K", (), {"window": 0})()
     bridge = Bridge()
-    settings = {"mode": "background", "drive_ok": False, "speak": False, "history": True}
+    settings = {"mode": "background", "drive_ok": False, "speak": False, "voice": "Aoede", "history": True}
     c = cp.Companion(qt, bridge, settings, fake)
     c.posted, c.bridge = posted, bridge
     yield c
@@ -536,3 +540,303 @@ def test_dry_run_sends_no_input(control, fake_input):
 
     control.run(go())
     assert not fake_input[0] and control.sent[-1][1]["ok"]
+
+
+# --- sharing the PC with the user ----------------------------------------
+
+
+@pytest.fixture
+def desk(fake_input, actor, monkeypatch):
+    """Two windows of one program: 77 is the task's, 88 is the user's, and in front."""
+    log, _ = fake_input
+    state = type("Desk", (), {"front": 88, "log": log, "rects": {77: (0, 0, 100, 100), 88: (0, 0, 100, 100)}})()
+    monkeypatch.setattr(win32, "same_window", lambda a, b: a == b)
+    monkeypatch.setattr(win32, "is_taskbar", lambda h: False)
+    monkeypatch.setattr(win32, "moving", lambda h: False)
+    monkeypatch.setattr(win32, "buttons_held", lambda: False)
+    monkeypatch.setattr(win32, "foreground", lambda: state.front)
+    monkeypatch.setattr(win32, "rect", lambda h: state.rects[h])
+    monkeypatch.setattr(win32, "activate", lambda h: (log.append(("activate", h)), setattr(state, "front", h)))
+    monkeypatch.setattr(win32.user32, "IsWindow", lambda h: True)
+    monkeypatch.setattr(win32.user32, "IsIconic", lambda h: False)
+    monkeypatch.setattr(ex, "PAUSE_S", 0.3)
+    state.actor = actor
+    return state
+
+
+def test_keys_wait_for_a_pause_and_never_go_to_the_users_window(desk):
+    import time
+
+    told, a = [], desk.actor
+    a.on_wait = lambda: told.append(1)
+    a.presence.active_at = started = time.monotonic()
+    a.perform(parse_line("press down"), job("background"), Target(name="OK"))
+    assert time.monotonic() - started >= 0.3 and told == [1]
+    assert desk.log == [("activate", 77), ("press", ("down",))]
+    a.user_did("move")
+    assert desk.front == 77
+    a.user_did("key")  # they type again: the keyboard goes back at once
+    assert desk.front == 88 and a.loan is None
+
+
+def test_typing_carries_on_after_the_user_took_over(desk, monkeypatch):
+    typed = []
+
+    def char(c):
+        typed.append((desk.front, c))
+        if len(typed) == 2:
+            desk.actor.user_did("key")
+
+    monkeypatch.setattr(win32, "type_char", char)
+    desk.actor.perform(parse_line('type "abcd"'), job("background"), Target(name="OK"))
+    assert typed == [(77, c) for c in "abcd"]
+
+
+def test_the_user_can_keep_the_window_takeoff_works_in(desk, monkeypatch):
+    desk.actor.perform(parse_line("press down"), job("background"), Target(name="OK"))
+    monkeypatch.setattr(win32, "window_at", lambda x, y: 77)
+    desk.actor.user_did("button")  # they clicked into it
+    desk.actor.user_did("key")
+    assert desk.front == 77
+
+
+def test_stop_ends_the_wait(desk):
+    import threading
+    import time
+
+    desk.actor.presence.active_at = time.monotonic() + 60
+    j = job("background")
+    threading.Timer(0.1, j.halt.stop).start()
+    with pytest.raises(ex.Stopped):
+        desk.actor.perform(parse_line("press down"), j, Target(name="OK"))
+    assert not desk.log
+
+
+def test_spots_follow_a_window_that_was_moved(desk):
+    j = ex.Job("background", 77, ex.Halt(), bounds=(0, 0, 1000, 1000), seen=(77, (100, 100, 500, 500)))
+    desk.rects[77] = (100, 100, 500, 500)
+    assert ex.Executor._scale(200, 300, j) == (200, 300)
+    desk.rects[77] = (-1500, 50, -1100, 450)  # on the monitor to the left
+    assert ex.Executor._scale(200, 300, j) == (-1400, 250)
+    desk.rects[77] = (2000, 0, 2800, 800)  # twice the size on another monitor
+    assert ex.Executor._scale(200, 300, j) == (2200, 400)
+    assert ex.Executor._scale(900, 900, j) == (900, 900)  # was not in the window
+
+
+def test_a_task_does_not_move_to_the_users_window(monkeypatch):
+    windows = [88, 77]
+    monkeypatch.setattr(win32, "top_windows", lambda: windows)
+    monkeypatch.setattr(win32, "title", lambda h: "x")
+    monkeypatch.setattr(win32, "is_taskbar", lambda h: False)
+    monkeypatch.setattr(win32, "pid", lambda h: 4242)
+    monkeypatch.setattr(win32, "same_window", lambda a, b: a == b)
+    monkeypatch.setattr(win32, "foreground", lambda: 88)
+    alive = {77, 88, 99}
+    monkeypatch.setattr(win32.user32, "IsWindow", lambda h: h in alive)
+    j = job("background")
+    j.known = {77, 88}
+    ctl.Controller._follow(j)
+    assert j.hwnd == 77
+    windows.insert(0, 99)  # a sign-in window the task opened
+    ctl.Controller._follow(j)
+    assert j.hwnd == 99
+    windows.remove(99)
+    alive.remove(99)
+    ctl.Controller._follow(j)
+    assert j.hwnd == 77
+
+
+def test_real_windows_are_told_apart_and_seen_when_covered(qt):
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QWidget
+
+    def window(cls, color, *parent):
+        one = cls(*parent)
+        one.setPalette(QPalette(QColor(color)))
+        one.setGeometry(200, 200, 300, 200)
+        one.show()
+        return one
+
+    a, b = window(QWidget, "#ff0000"), window(QWidget, "#0000ff")
+    dialog = window(QDialog, "#00ff00", a)
+    QTest.qWait(300)
+    ha, hb, hd = (int(x.winId()) for x in (a, b, dialog))
+    assert not win32.same_window(ha, hb) and win32.same_window(hd, ha) and not win32.same_window(hd, hb)
+    wide, high, pixels = win32.picture(ha)
+    middle = (high // 2 * wide + wide // 2) * 4
+    assert pixels[middle:middle + 3] == bytes((0, 0, 255))  # red, though the others cover it
+    for one in (dialog, a, b):
+        one.close()
+
+
+# --- documents --------------------------------------------------------------
+
+
+def test_document_html():
+    from takeoff.client.document import to_html
+
+    page = to_html("A & B", "Hi **you** <script>x</script>\n\n## Part\n\n- [ ] one\n- two\n\n"
+                            "| Item | Cost |\n|---|---:|\n| Pen | 2 |\n\n> Note\n\n[bad](javascript:alert(1))")
+    assert "A &amp; B</h1>" in page and "<strong>you</strong>" in page and "<h2 " in page and "☐ one" in page
+    assert "<script" not in page and 'href="javascript' not in page
+    assert "text-align:right" in page and page.count("<table") == 2 == page.count("</table>")
+    assert "<h1" not in to_html("Letter", "Dear Sam,", "letter")
+    assert "Name<br>Street" in to_html("Letter", "Name\\\nStreet", "letter")
+    assert "line-height:2.0" in to_html("E", "Text.", "essay") and "text-indent:36pt" in to_html("E", "Text.", "essay")
+
+
+def test_clipboard_format_offsets():
+    from takeoff.client.clipboard import html_format
+
+    data = html_format("<p>héllo</p>")
+    at = {k: int(v) for k, v in (line.split(b":") for line in data.split(b"\r\n")[1:5])}
+    assert data[at[b"StartFragment"]:at[b"EndFragment"]].decode() == "<p>héllo</p>"
+    assert data[at[b"StartHTML"]:at[b"EndHTML"]].endswith(b"</html>") and at[b"EndHTML"] == len(data)
+
+
+def test_a_document_is_pasted_and_checked(desk, monkeypatch):
+    from takeoff.client import clipboard
+
+    a, words, events = desk.actor, iter(["File Edit View Insert Format Tools", "one two three four five"]), []
+
+    class Board:
+        def __enter__(self):
+            return self
+
+        def put(self, page):
+            events.append(("put", "<h1" in page))
+
+        def __exit__(self, *_):
+            events.append("restored")
+
+    monkeypatch.setattr(clipboard, "Borrowed", Board)
+    monkeypatch.setattr(a, "_open", lambda cmd, job: events.append(cmd.text))
+    monkeypatch.setattr(a, "_wait_for_docs", lambda *_: None)
+    monkeypatch.setattr(win32, "top_windows", lambda: [])
+    monkeypatch.setattr(a, "_doc_text", lambda job, board: next(words))
+    monkeypatch.setattr(ex.Halt, "sleep", lambda self, s: None)
+    import dataclasses
+    cmd = dataclasses.replace(parse_line('document "My plan"'),
+                              doc={"title": "My plan", "style": "report", "accent": "blue", "body": "one two three four five"})
+    assert "saved in Google Docs" in a.perform(cmd, job("background"), Target())
+    assert events == ["https://docs.google.com/document/create?title=My%20plan", ("put", True), "restored"]
+    assert [e for e in desk.log if e[0] == "press"] == [("press", ("ctrl", "v")), ("press", ("ctrl", "home"))]
+    assert desk.front == 77
+
+
+def test_the_document_is_found_among_other_new_windows(desk, monkeypatch):
+    titles = {5: "", 77: "Old plan - Google Docs - Google Chrome", 9: "My plan - Google Docs - Google Chrome"}
+    monkeypatch.setattr(win32, "top_windows", lambda: list(titles))
+    monkeypatch.setattr(win32, "title", lambda h: titles[h])
+    monkeypatch.setattr(desk.actor, "_to_front", lambda job: None)
+    desk.actor.ui = type("U", (), {"focused_in": lambda self, h: type("E", (), {"role": "edit", "name": "Document"})()})()
+    j = job("background")
+    j.hwnd = 5  # a pop-up that opened at the same moment
+    desk.actor._wait_for_docs(j, "My plan", {77})
+    assert j.hwnd == 9 and j.own
+
+
+def test_the_desktop_is_never_the_target(monkeypatch):
+    from takeoff.client.keys import Keys
+
+    keys = Keys(None, lambda *a: None)
+    monkeypatch.setattr(win32, "is_taskbar", lambda h: False)
+    monkeypatch.setattr(win32, "is_desktop", lambda h: h == 1)
+    monkeypatch.setattr(win32, "app_window", lambda own: 9)
+    assert keys._task_window(1) == 9 and keys._task_window(5) == 5
+
+
+# --- connectors ---------------------------------------------------------------
+
+
+class Hub:
+    def __init__(self):
+        self.ran = []
+
+    def guide(self):
+        return "use x.read"
+
+    def question(self, cmd):
+        return "post it" if cmd.text == "x.post" else ""
+
+    async def run(self, cmd):
+        self.ran.append(cmd.text)
+        return "42 things"
+
+
+def test_connectors_answer_and_posting_asks_first(control, fake_input):
+    control.connectors = Hub()
+
+    async def go():
+        await start(control)
+        assert control.sent[-1][1]["context"]["connectors"] == "use x.read"
+        control._on_brain(cmd("use x.read"))
+        await asyncio.sleep(0.1)
+        assert control.sent[-1][1]["data"] == "42 things"
+        control._on_brain(cmd("use x.post", 1))
+        await asyncio.sleep(0.1)
+        assert control.confirming and control.connectors.ran == ["x.read"]
+        control.hear("no")
+        await asyncio.sleep(0.1)
+
+    control.run(go())
+    assert control.connectors.ran == ["x.read"] and control.sent[-1][1]["msg"] == "declined by the user"
+
+
+def inside(item, name):
+    """Like find, but also sees what a Repeater made."""
+    if item.objectName() == name:
+        return item
+    return next((hit for child in item.childItems() if (hit := inside(child, name))), None)
+
+
+def test_connectors_page(qt, companion):
+    from PySide6.QtTest import QTest
+
+    companion.show()
+    companion.main.setProperty("page", "connectors")
+    QTest.qWait(200)
+    dialog, yes = find(companion.main, "dialog"), find(companion.main, "dialogYes")
+    inside(companion.main.contentItem(), "connect-stocks").fired.emit()
+    assert dialog.property("open") and not companion.posted  # it explains first
+    yes.fired.emit()
+    assert companion.posted == [("connect_to", "stocks", "")]
+    companion.bridge.connectors("", "github")  # no account on this PC
+    QTest.qWait(50)
+    assert dialog.property("open") and dialog.property("wantsText") and not yes.isEnabled()
+    find(companion.main, "dialogField").setProperty("text", " tok ")
+    yes.fired.emit()
+    assert companion.posted[-1] == ("connect_to", "github", "tok")
+    assert find(companion.main, "dialogField").property("text") == ""
+    companion.app.controller.connectors.saved["stocks"] = {}
+    companion.bridge.connectors("", "")
+    QTest.qWait(50)
+    assert inside(companion.main.contentItem(), "connect-stocks").property("text") == "Disconnect"
+
+
+def test_a_closing_summary_does_not_replace_the_answer(control, fake_input):
+    ended = []
+    control.ui.ended = lambda text, status: ended.append((text, status))
+
+    async def go():
+        await start(control)
+        control._on_brain(cmd('say "Apple is at 345.67 USD"'))
+        await asyncio.sleep(0.1)
+        control._on_brain({"type": "done", "task": control.task_id, "summary": "Apple stock price"})
+        await asyncio.sleep(0.1)
+
+    control.run(go())
+    assert ended == [("", "done")]  # the chat keeps what was said
+
+
+def test_choosing_a_voice(qt, companion):
+    from PySide6.QtTest import QTest
+
+    companion.app.setSpeak(True)
+    companion.main.setProperty("page", "settings")
+    companion.show()
+    QTest.qWait(100)
+    inside(companion.main.contentItem(), "voice-Puck").metaObject().invokeMethod(
+        inside(companion.main.contentItem(), "voice-Puck"), "pick")
+    assert companion.app.settings["voice"] == "Puck" and companion.posted[-1] == ("set_voice", "Puck")

@@ -45,6 +45,7 @@ class Provider:
             limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120),
             transport=transport,
         )
+        self.ended = ""  # how the last reply ended: "stop", "length", or "" if it broke off
         self.requests_left: str | None = None  # as last reported by the server
         self._plain: set[str] = set()  # models that refused the reasoning options
         self._blocked: dict[str, float] = {}  # model -> monotonic time its limit resets
@@ -76,14 +77,15 @@ class Provider:
     def available(self, model: str) -> bool:
         return time.monotonic() >= self._blocked.get(model, 0)
 
-    def _options(self, model: str) -> dict:
+    def _options(self, model: str, max_tokens: int = 0) -> dict:
         """Settings that keep thinking short, and the reply limit."""
         if model in self._plain:
             return {}
         if self.cfg.provider == "gemini":
             # Gemini 3 cannot switch thinking off, and thinking counts toward the limit.
             lite = "flash-lite" in model
-            return {"reasoning_effort": "minimal" if lite else "low", "max_completion_tokens": 2500}
+            effort = "medium" if max_tokens > 2500 else "minimal" if lite else "low"  # whole documents get more thought
+            return {"reasoning_effort": effort, "max_completion_tokens": max(2500, max_tokens)}
         if self.cfg.provider != "groq":
             return {}
         if "gpt-oss" in model:
@@ -95,6 +97,7 @@ class Provider:
     async def stream(self, system: str, user: str, image: bytes | None = None,
                      model: str | None = None, max_tokens: int = 900) -> AsyncIterator[str]:
         model = model or self.pick(image is not None)
+        self.ended = ""
         if self.cfg.provider == "ollama":
             source = self._ollama(model, system, user, image, max_tokens)
         else:
@@ -125,8 +128,11 @@ class Provider:
             "max_completion_tokens": max_tokens,
         }
         for _ in range(2):
-            options = self._options(model)
-            async with self.http.stream("POST", f"{self.cfg.base_url}/chat/completions", json={**body, **options}) as r:
+            options = self._options(model, max_tokens)
+            # A long text is thought about before its first word.
+            wait = httpx.Timeout(10.0, read=20.0) if max_tokens > 2500 else self.http.timeout
+            async with self.http.stream("POST", f"{self.cfg.base_url}/chat/completions", json={**body, **options},
+                                        timeout=wait) as r:
                 self.requests_left = r.headers.get("x-ratelimit-remaining-requests", self.requests_left)
                 if r.status_code == 400 and options:
                     text = await self._error(r)
@@ -146,6 +152,7 @@ class Provider:
                     if event.get("error"):
                         raise ProviderError(str(event["error"].get("message", "the model stopped"))[:300])
                     for choice in event.get("choices") or []:
+                        self.ended = choice.get("finish_reason") or self.ended
                         if piece := (choice.get("delta") or {}).get("content"):
                             yield piece
                 return
@@ -174,6 +181,7 @@ class Provider:
                 if piece := (event.get("message") or {}).get("content"):
                     yield piece
                 if event.get("done"):
+                    self.ended = event.get("done_reason") or "stop"
                     return
 
     @staticmethod

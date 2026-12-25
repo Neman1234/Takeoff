@@ -7,14 +7,14 @@ depend on how a model or provider rescales the screenshot.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 GRID = 1000
 MAX_TYPE = 2000
 MAX_LINE = 8000
 
 POINTING = {"click", "double", "right"}
-ACTING = POINTING | {"type", "press", "scroll", "drag", "open"}
+ACTING = POINTING | {"type", "press", "scroll", "drag", "open", "document"}
 
 KEYS = {
     "enter", "tab", "esc", "space", "backspace", "delete", "insert", "home", "end",
@@ -43,6 +43,8 @@ class Command:
     label: str = ""  # what the planner says it is clicking
     keys: tuple[str, ...] = ()
     amount: int = 0  # scroll notches (positive is down) or milliseconds to wait
+    args: tuple[str, ...] = ()  # what a connector is asked; its name and action are in `text`
+    doc: dict | None = field(default=None, compare=False, repr=False)  # the written document: title, style, accent, body
 
     @property
     def acts(self) -> bool:
@@ -64,6 +66,8 @@ class Command:
             return f"drag {self.x} {self.y} {self.x2} {self.y2}"
         if self.verb == "wait":
             return f"wait {self.amount}"
+        if self.verb == "use":
+            return f"use {self.text}" + (f" {quote(self.args[0][:80])}" if self.args else "")
         return f'{self.verb} "{self.text}"' if self.text else self.verb
 
 
@@ -78,7 +82,9 @@ _PRESS = re.compile(r"^press\s+(\S+)$", re.I)
 _SCROLL = re.compile(r"^scroll\s+(up|down)(?:\s+(\d+))?(?:\s+at\s+(\d+)[ ,]+(\d+))?$", re.I)
 _DRAG = re.compile(r"^drag\s+(\d+)[ ,]+(\d+)\s+(\d+)[ ,]+(\d+)$", re.I)
 _WAIT = re.compile(r"^wait\s+(\d+)$", re.I)
-_SAYING = re.compile(rf"^(say|done|open)\s+{_QUOTED}$", re.I | re.S)
+_SAYING = re.compile(rf"^(say|done|open|document)\s+{_QUOTED}$", re.I | re.S)
+# Models often leave out "use"; the dot makes it clear anyway.
+_USE = re.compile(rf"^(?:use\s+)?([a-z]\w*\.[a-z]\w*)((?:\s+{_QUOTED})*)$", re.I | re.S)
 _ESCAPES = {"n": "\n", "t": "\t", "r": "", '"': '"', "\\": "\\"}
 
 
@@ -143,6 +149,11 @@ def parse_line(line: str) -> Command:
         return Command("wait", amount=min(5000, int(m[1])))
     if m := _SAYING.match(line):
         return Command(m[1].lower(), text=unquote(m[2]).strip())
+    if m := _USE.match(line):
+        args = tuple(unquote(a).strip() for a in re.findall(_QUOTED, m[2], re.S))
+        while args and not args[-1]:
+            args = args[:-1]
+        return Command("use", text=m[1].lower(), args=args)
     if line.lower() in ("look", "done"):
         return Command(line.lower())
     raise Rejected("not a command")

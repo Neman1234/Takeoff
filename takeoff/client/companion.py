@@ -88,12 +88,15 @@ class App(QObject):
     open_asked = Signal()
     chats_changed = Signal()
     quit_asked = Signal()
+    connectors_changed = Signal()
+    tokenNeeded = Signal(str)
 
     def __init__(self, bridge: Bridge, settings: dict, controller, history: History):
         super().__init__()
         self.settings, self.controller, self.history, self.bridge = settings, controller, history, bridge
         self._state, self._message, self._error, self._question = "Idle", "Starting", False, ""
         self._level, self._revision = 0.0, 0
+        self._connector_error = ""
         self._current: dict | None = None
         self.model = Chats(history, self)
         self.quiet = QTimer(self, singleShot=True, interval=8000)
@@ -105,6 +108,7 @@ class App(QObject):
         bridge.began_changed.connect(self.on_began)
         bridge.step_changed.connect(self.on_step)
         bridge.ended_changed.connect(self.on_ended)
+        bridge.connectors_changed.connect(self.on_connectors)
 
     # --- from the controller -------------------------------------------------
 
@@ -154,6 +158,12 @@ class App(QObject):
             self.model.dataChanged.emit(self.model.index(row), self.model.index(row))
             self._touch()
 
+    def on_connectors(self, error: str, needs_token: str) -> None:
+        self._connector_error = error
+        self.connectors_changed.emit()
+        if needs_token:
+            self.tokenNeeded.emit(needs_token)
+
     def _touch(self) -> None:
         self._revision += 1
         self.chats_changed.emit()
@@ -174,10 +184,15 @@ class App(QObject):
     modes = Property("QVariantList", lambda s: MODES, constant=True)
     driveOk = Property(bool, lambda s: s.settings["drive_ok"], notify=settings_changed)
     speak = Property(bool, lambda s: s.settings["speak"], notify=settings_changed)
+    voice = Property(str, lambda s: s.settings["voice"], notify=settings_changed)
+    voices = Property("QVariantList", lambda s: s.controller.voices, constant=True)
     saveChats = Property(bool, lambda s: s.settings["history"], notify=settings_changed)
     chats = Property(QObject, lambda s: s.model, constant=True)
     count = Property(int, lambda s: len(s.history.entries), notify=chats_changed)
     revision = Property(int, lambda s: s._revision, notify=chats_changed)
+
+    connectors = Property("QVariantList", lambda s: s.controller.connectors.cards(), notify=connectors_changed)
+    connectorError = Property(str, lambda s: s._connector_error, notify=connectors_changed)
 
     @Slot(str, result="QVariantMap")
     def chat(self, entry_id: str) -> dict:
@@ -214,10 +229,23 @@ class App(QObject):
         self._save("mode", mode)
         self.controller.post(self.controller.set_mode, mode)
 
+    @Slot(str, str)
+    def connectTo(self, key: str, secret: str) -> None:
+        self.controller.post(self.controller.connect_to, key, secret)
+
+    @Slot(str)
+    def disconnectFrom(self, key: str) -> None:
+        self.controller.post(self.controller.disconnect_from, key)
+
     @Slot(bool)
     def setSpeak(self, on: bool) -> None:
         self._save("speak", on)
         self.controller.post(self.controller.set_speak, on)
+
+    @Slot(str)
+    def setVoice(self, name: str) -> None:
+        self._save("voice", name)
+        self.controller.post(self.controller.set_voice, name)
 
     @Slot(bool)
     def setSaveChats(self, on: bool) -> None:

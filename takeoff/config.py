@@ -21,6 +21,7 @@ PRESETS = {
         "text": "openai/gpt-oss-120b",
         "vision": "qwen/qwen3.8-27b",
         "backup": "qwen/qwen3.8-27b",
+        "writer": "openai/gpt-oss-120b",
         "decider": "openai/gpt-oss-20b",
         "key": "GROQ_API_KEY",
         "stt": "groq",
@@ -31,6 +32,7 @@ PRESETS = {
         "text": "gemini-3.5-flash-lite",
         "vision": "gemini-3.5-flash-lite",
         "backup": "gemini-3.8-flash",
+        "writer": "gemini-3.8-flash",
         "decider": "gemini-3.5-flash-lite",
         "key": "GEMINI_API_KEY",
         "stt": "gemini",
@@ -41,6 +43,7 @@ PRESETS = {
         "text": "llama3.2",
         "vision": "llama3.2-vision",
         "backup": "",
+        "writer": "llama3.2",
         "decider": "llama3.2",
         "key": "",
         "stt": "local",
@@ -82,6 +85,7 @@ class Config:
     vision_model: str
     decider_model: str
     backup_model: str
+    writer_model: str
     stt: str
     local_whisper: str
     language: str
@@ -111,6 +115,7 @@ class Config:
             vision_model=os.environ.get("TAKEOFF_VISION_MODEL") or preset["vision"],
             decider_model=os.environ.get("TAKEOFF_DECIDER_MODEL") or preset["decider"],
             backup_model=os.environ.get("TAKEOFF_BACKUP_MODEL") or preset["backup"],
+            writer_model=os.environ.get("TAKEOFF_WRITER_MODEL") or preset["writer"],
             stt=stt,
             local_whisper=os.environ.get("TAKEOFF_LOCAL_WHISPER") or "base.en",
             language=os.environ.get("TAKEOFF_LANGUAGE") or "en",
@@ -144,7 +149,7 @@ def load_token() -> str:
 
 
 def load_settings() -> dict:
-    settings = {"mode": "dry-run", "drive_ok": False, "speak": True, "history": True}
+    settings = {"mode": "dry-run", "drive_ok": False, "speak": True, "voice": "Aoede", "history": True}
     try:
         saved = json.loads(SETTINGS.read_text("utf-8"))
         if isinstance(saved, dict):

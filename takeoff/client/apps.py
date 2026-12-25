@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import threading
+import winreg
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -49,6 +50,37 @@ def link(name: str) -> str | None:
     if parts.scheme == "mailto" and "attach" not in parts.query.lower():
         return name
     raise OpenError("only web pages, mail drafts, folders and installed apps can be opened")
+
+
+_NEW_WINDOW = {"chrome.exe": "--new-window", "msedge.exe": "--new-window", "brave.exe": "--new-window",
+               "vivaldi.exe": "--new-window", "chromium.exe": "--new-window", "firefox.exe": "-new-window"}
+
+
+def browser() -> tuple[str, str] | None:
+    """(program, its new-window switch) of the user's default browser, if known."""
+    try:
+        choice = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, choice) as key:
+            kind = winreg.QueryValueEx(key, "ProgId")[0]
+        command = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, kind + r"\shell\open\command")
+    except OSError:
+        return None
+    found = re.match(r'^"([^"]+\.exe)"|^(\S+\.exe)', command, re.I)
+    path = found and (found[1] or found[2])
+    switch = path and _NEW_WINDOW.get(os.path.basename(path).lower())
+    return (path, switch) if switch and os.path.isfile(path) else None
+
+
+def open_in_new_window(url: str) -> bool:
+    """Open a checked web address in a browser window of its own, not as a tab
+    in the one the user has open."""
+    if not url.startswith(("http://", "https://")) or not (found := browser()):
+        return False
+    try:
+        subprocess.Popen([found[0], found[1], url], close_fds=True)
+    except OSError:
+        return False
+    return True
 
 
 def match(name: str, apps: dict[str, str]) -> tuple[str, str]:

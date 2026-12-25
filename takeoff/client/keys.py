@@ -39,13 +39,13 @@ class Keys(threading.Thread):
 
     def _task_window(self, front: int) -> int:
         """The window a task is about: the one in front, or the app used just
-        before when that is only the taskbar."""
-        if not win32.is_taskbar(front):
+        before when that is only the taskbar or the empty desktop."""
+        if not win32.is_taskbar(front) and not win32.is_desktop(front):
             return front
         user32 = win32.user32
         if self.window and user32.IsWindow(self.window) and not user32.IsIconic(self.window):
             return self.window
-        return win32.app_window(os.getpid())
+        return win32.app_window(os.getpid()) or front
 
     def run(self) -> None:
         user32 = win32.user32
@@ -69,6 +69,8 @@ class Keys(threading.Thread):
                 elif talking and not combo:
                     talking = False
                     self.on_event("release")
+
+                self.executor.user_did(self.executor.presence.poll())
 
                 now = time.monotonic()
                 esc = down(VK_ESC)

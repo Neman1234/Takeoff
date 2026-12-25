@@ -51,12 +51,25 @@ def secret_rects(bounds: tuple[int, int, int, int]) -> list[tuple[int, int, int,
     return out
 
 
+def uncover(image: Image.Image, hwnd: int, bounds: tuple[int, int, int, int]) -> Image.Image:
+    """The screen with this window drawn over whatever covers it."""
+    if not win32.covered(hwnd) or win32.process_name(hwnd) in SECRET_APPS:
+        return image
+    left, top, _, _ = win32.rect(hwnd)
+    if (shot := win32.picture(hwnd)) is None:
+        return image
+    image = image.copy()
+    image.paste(Image.frombuffer("RGB", shot[:2], shot[2], "raw", "BGRX"), (left - bounds[0], top - bounds[1]))
+    return image
+
+
 class Capture(threading.Thread):
     def __init__(self, on_frame: Callable[[bytes], None]):
         super().__init__(name="capture", daemon=True)
         self.on_frame = on_frame
         self.bounds = win32.monitor_rect(0)
         self.active = False
+        self.window = 0  # shown as if in front, so a task sees its own window and not what covers it
         self.changed_at = 0.0  # monotonic time of the last visible change
         self._stop_event = threading.Event()
         self._wake = threading.Event()
@@ -98,6 +111,8 @@ class Capture(threading.Thread):
                         for box in hidden:
                             if box[2] > box[0] and box[3] > box[1]:
                                 draw.rectangle(box, fill="black")
+                    if self.window:
+                        image = uncover(image, self.window, bounds)
                     # Shrink by a whole factor first: much faster than one big resize.
                     thumb = image.reduce(8).convert("L").resize(THUMB, Image.Resampling.BOX)
                     if bounds != last_bounds or differs(last, thumb):

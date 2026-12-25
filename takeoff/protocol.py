@@ -7,14 +7,15 @@ client -> brain
   audio.cancel {}                  drop it
   task {task, text, mode, context} start planning (replaces a running task)
   context {task, context}          answer to `observe`
-  ack {task, turn, id, ok, msg}    result of one command
+  ack {task, turn, id, ok, msg, data} result of one command; data is what a connector found
   cancel {}                        stop planning now
   FRAME binary                     newest changed screen frame (JPEG)
 
 brain -> client
   ready {provider, model, stt, missing_key}
   transcript {text, ms, engine, error}
-  cmd {task, turn, id, line, risk} one command, sent as soon as its line is complete
+  cmd {task, turn, id, line, risk} one command, sent as soon as its line is complete;
+                                   `document` also carries doc {title, style, accent, body}
   observe {task, turn, frame}      wait for the screen to settle, then send context
   status {text}                    e.g. waiting for a rate limit
   done {task, summary} | error {task, message}

@@ -10,6 +10,7 @@ from ctypes import wintypes as w
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 dwmapi = ctypes.WinDLL("dwmapi")
+gdi32 = ctypes.WinDLL("gdi32")
 
 ULONG_PTR = ctypes.c_size_t
 
@@ -40,6 +41,17 @@ class GUITHREADINFO(ctypes.Structure):
 
 class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", w.DWORD), ("rcMonitor", w.RECT), ("rcWork", w.RECT), ("dwFlags", w.DWORD)]
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", w.UINT), ("dwTime", w.DWORD)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", w.DWORD), ("biWidth", w.LONG), ("biHeight", w.LONG), ("biPlanes", w.WORD),
+                ("biBitCount", w.WORD), ("biCompression", w.DWORD), ("biSizeImage", w.DWORD),
+                ("biXPelsPerMeter", w.LONG), ("biYPelsPerMeter", w.LONG), ("biClrUsed", w.DWORD),
+                ("biClrImportant", w.DWORD)]
 
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -76,10 +88,25 @@ _SIGNATURES = {
     "PeekMessageW": ([ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT], w.BOOL),
     "SetWindowPos": ([w.HWND, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT], w.BOOL),
     "GetSystemMetrics": ([ctypes.c_int], ctypes.c_int),
+    "GetLastInputInfo": ([ctypes.POINTER(LASTINPUTINFO)], w.BOOL),
+    "IsHungAppWindow": ([w.HWND], w.BOOL),
+    "GetWindowDC": ([w.HWND], w.HDC),
+    "ReleaseDC": ([w.HWND, w.HDC], ctypes.c_int),
+    "PrintWindow": ([w.HWND, w.HDC, w.UINT], w.BOOL),
 }
-for _name, (_args, _res) in _SIGNATURES.items():
-    _fn = getattr(user32, _name)
-    _fn.argtypes, _fn.restype = _args, _res
+_GDI = {
+    "CreateCompatibleDC": ([w.HDC], w.HDC),
+    "CreateCompatibleBitmap": ([w.HDC, ctypes.c_int, ctypes.c_int], w.HBITMAP),
+    "SelectObject": ([w.HDC, w.HGDIOBJ], w.HGDIOBJ),
+    "DeleteObject": ([w.HGDIOBJ], w.BOOL),
+    "DeleteDC": ([w.HDC], w.BOOL),
+    "GetDIBits": ([w.HDC, w.HBITMAP, w.UINT, w.UINT, ctypes.c_void_p, ctypes.c_void_p, w.UINT], ctypes.c_int),
+}
+for _dll, _table in ((user32, _SIGNATURES), (gdi32, _GDI)):
+    for _name, (_args, _res) in _table.items():
+        _fn = getattr(_dll, _name)
+        _fn.argtypes, _fn.restype = _args, _res
+kernel32.GetTickCount.restype = w.DWORD
 
 kernel32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
 kernel32.OpenProcess.restype = w.HANDLE
@@ -104,8 +131,24 @@ def set_dpi_aware() -> None:
 
 # --- input -----------------------------------------------------------------
 
+sent_tick = 0  # when Takeoff last sent input, on the clock of last_input_tick()
+
+
+def _mark() -> None:
+    global sent_tick
+    sent_tick = kernel32.GetTickCount()
+
+
+def last_input_tick() -> int:
+    """When Windows last saw any input, from the user or from a program."""
+    info = LASTINPUTINFO(cbSize=ctypes.sizeof(LASTINPUTINFO))
+    user32.GetLastInputInfo(ctypes.byref(info))
+    return info.dwTime
+
+
 def _send(*events: INPUT) -> None:
     array = (INPUT * len(events))(*events)
+    _mark()
     if user32.SendInput(len(events), array, ctypes.sizeof(INPUT)) != len(events):
         raise OSError("Windows blocked the input (is an administrator window in front?)")
 
@@ -193,6 +236,7 @@ def cursor() -> tuple[int, int]:
 
 
 def move(x: int, y: int) -> None:
+    _mark()
     user32.SetCursorPos(x, y)
 
 
@@ -236,6 +280,77 @@ def window_at(x: int, y: int) -> int:
     return root(hwnd) if hwnd else 0
 
 
+def _owner(hwnd: int) -> int:
+    return user32.GetAncestor(hwnd, 3) or hwnd
+
+
+def same_window(a: int, b: int) -> bool:
+    """True if `a` is window `b`, or a dialog, menu or list that belongs to it.
+    Two windows of one program, such as two browser windows, are not the same."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if _owner(a) != a or _owner(b) != b:
+        return _owner(a) == _owner(b)
+    # Menus and lists may have no owner; what tells them from a window is the missing title bar.
+    return pid(a) == pid(b) and user32.GetWindowLongPtrW(a, -16) & 0xC00000 != 0xC00000
+
+
+def moving(hwnd: int) -> bool:
+    """The user is dragging this window or its edge right now."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(hwnd, None)
+    return bool(thread and user32.GetGUIThreadInfo(thread, ctypes.byref(info)) and info.flags & 0x2)
+
+
+def covered(hwnd: int) -> bool:
+    """Some other program's or window's picture is on top of part of this window."""
+    box = rect(hwnd)
+    for other in top_windows():
+        if other == hwnd:
+            return False
+        if pid(other) == os.getpid() or same_window(other, hwnd) or user32.GetWindowLongPtrW(other, -20) & 0x20:
+            continue  # ours are never in screenshots; click-through ones are decoration
+        r = rect(other)
+        if min(r[2], box[2]) - max(r[0], box[0]) > 8 and min(r[3], box[3]) - max(r[1], box[1]) > 8:
+            return True
+    return False
+
+
+def picture(hwnd: int) -> tuple[int, int, bytes] | None:
+    """(width, height, BGRX pixels) of a window's visible frame, even while covered."""
+    if user32.IsIconic(hwnd) or user32.IsHungAppWindow(hwnd):
+        return None
+    full, box = w.RECT(), rect(hwnd)
+    user32.GetWindowRect(hwnd, ctypes.byref(full))
+    width, height = full.right - full.left, full.bottom - full.top
+    if width <= 0 or height <= 0:
+        return None
+    screen = user32.GetWindowDC(hwnd)
+    memory = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+    old = gdi32.SelectObject(memory, bitmap)
+    try:
+        if not user32.PrintWindow(hwnd, memory, 2):  # 2: also what is drawn by the graphics card
+            return None
+        gdi32.SelectObject(memory, old)
+        x, y = box[0] - full.left, box[1] - full.top
+        wide, high = min(box[2] - box[0], width - x), min(box[3] - box[1], height - y)
+        header = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32)
+        pixels = ctypes.create_string_buffer(width * height * 4)
+        if x < 0 or y < 0 or not gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(header), 0):
+            return None
+        rows = memoryview(pixels)
+        return wide, high, b"".join(
+            rows[((y + i) * width + x) * 4:((y + i) * width + x + wide) * 4] for i in range(high))
+    finally:
+        gdi32.SelectObject(memory, old)
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(memory)
+        user32.ReleaseDC(hwnd, screen)
+
+
 def rect(hwnd: int) -> tuple[int, int, int, int]:
     r = w.RECT()
     # The visible frame, without the invisible resize border.
@@ -273,6 +388,9 @@ TASKBAR = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow"
            "TopLevelWindowForOverflowXamlIsland"}
 
 
+DESKTOP = {"Progman", "WorkerW"}
+
+
 def class_name(hwnd: int) -> str:
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(w.HWND(hwnd), buf, 256)
@@ -284,13 +402,17 @@ def is_taskbar(hwnd: int) -> bool:
     return class_name(hwnd) in TASKBAR
 
 
+def is_desktop(hwnd: int) -> bool:
+    return class_name(hwnd) in DESKTOP
+
+
 def app_window(own_pid: int) -> int:
     """The frontmost ordinary app window, or 0."""
     for hwnd in top_windows():
         topmost = user32.GetWindowLongPtrW(hwnd, -20) & 0x8
         left, top, right, bottom = rect(hwnd)
         if (not topmost and title(hwnd) and right > left and bottom > top and pid(hwnd) != own_pid
-                and class_name(hwnd) not in ("Progman", "WorkerW")):
+                and not is_desktop(hwnd)):
             return hwnd
     return 0
 

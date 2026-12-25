@@ -81,6 +81,41 @@ Flickable {
             title: "Speak replies"; note: "Takeoff reads its answers aloud."
             Toggle { checked: app.speak; onToggled: app.setSpeak(checked); Accessible.name: "Speak replies" }
         }
+        Column {
+            visible: app.speak && app.voices.length > 0
+            width: parent.width; spacing: 8
+            Heading { text: "Voice" }
+            Note { width: parent.width; text: "Choose one to hear it. What Takeoff says is sent to Google to be spoken." }
+            Row {
+                spacing: 8
+                Repeater {
+                    model: app.voices
+                    Rectangle {
+                        id: v
+                        required property var modelData
+                        readonly property bool on: app.voice === modelData.id
+                        objectName: "voice-" + modelData.id
+                        function pick() { app.setVoice(modelData.id) }
+                        width: (col.width - 24) / 4; height: 60; radius: 14
+                        color: on ? "#e6f1fc" : spot.containsMouse ? "#f6fafd" : Look.paper
+                        border.width: on || activeFocus ? 2 : 1
+                        border.color: on ? Look.accent : activeFocus ? Look.ink : Look.line
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: modelData.name + ", " + modelData.note
+                        Accessible.checked: on
+                        Keys.onSpacePressed: pick()
+                        Keys.onReturnPressed: pick()
+                        Column {
+                            anchors.centerIn: parent
+                            Heading { anchors.horizontalCenter: parent.horizontalCenter; text: v.modelData.name }
+                            Note { anchors.horizontalCenter: parent.horizontalCenter; text: v.modelData.note }
+                        }
+                        MouseArea { id: spot; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: v.pick() }
+                    }
+                }
+            }
+        }
         Option {
             title: "Save chats"; note: "Keeps your requests, and what Takeoff did, on this PC."
             Toggle { checked: app.saveChats; onToggled: app.setSaveChats(checked); Accessible.name: "Save chats" }

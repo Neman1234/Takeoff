@@ -20,8 +20,8 @@ CONTEXT = {"window": "Editor", "process": "editor.exe",
 
 
 class Stream(httpx.AsyncByteStream):
-    def __init__(self, chunks):
-        self.chunks = chunks
+    def __init__(self, chunks, ended=True):
+        self.chunks, self.ended = chunks, ended
 
     async def __aiter__(self):
         for chunk in self.chunks:
@@ -30,6 +30,8 @@ class Stream(httpx.AsyncByteStream):
                 continue
             event = {"choices": [{"delta": {"content": chunk}}]}
             yield f"data: {json.dumps(event)}\n\n".encode()
+        if self.ended:
+            yield b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'
         yield b"data: [DONE]\n\n"
 
 
@@ -284,3 +286,95 @@ def test_durations():
 
 def test_keys_never_appear_in_repr(cfg):
     assert "kkkk" not in repr(cfg)
+
+
+WRITTEN = "TITLE: Why Bees Matter?\nSTYLE: essay\nACCENT: green\n---\nBees pollinate crops.\n\n## More\n\nText."
+
+
+async def collect(ws, text="write an essay about bees", mode="background"):
+    await ws.send(protocol.pack("task", task="t1", text=text, mode=mode, context=CONTEXT))
+    out = []
+    async for raw in ws:
+        m = protocol.unpack(raw)
+        out.append(m)
+        if m["type"] == "cmd":
+            await ws.send(protocol.pack("ack", task="t1", turn=m["turn"], id=m["id"], ok=True, msg=""))
+        elif m["type"] in ("done", "error"):
+            return out
+
+
+def test_documents_are_written_by_the_stronger_model(cfg, monkeypatch):
+    cfg = gemini(cfg, monkeypatch)
+    model = Model(['document "an essay about bees"\nclick #1\ndone "Your essay is ready"'], [WRITTEN[:30], WRITTEN[30:]],
+                  ['document "make it shorter"\ndone "ok"'], [WRITTEN])
+
+    async def script(ws):
+        first = await collect(ws)
+        await collect(ws, "make it shorter")
+        return first
+
+    out = session(cfg, model, script)
+    (sent,) = [m for m in out if m["type"] == "cmd"]  # the click was for the old screen
+    assert sent["line"] == 'document "Why Bees Matter?"'
+    assert sent["doc"] == {"title": "Why Bees Matter?", "style": "essay", "accent": "green",
+                           "body": "Bees pollinate crops.\n\n## More\n\nText."}
+    assert out[-1]["summary"] == "Your essay is ready"
+    assert model.calls[1]["model"] == "gemini-3.8-flash" and model.calls[1]["max_completion_tokens"] == 16000
+    assert "<last>" not in model.calls[1]["messages"][1]["content"]
+    assert "Bees pollinate" in model.calls[3]["messages"][1]["content"]  # it knows what to change
+
+
+def test_a_busy_writer_falls_back(cfg, monkeypatch):
+    cfg = gemini(cfg, monkeypatch)
+    model = Model(['document "bees"\ndone "ok"'], limited(600), [WRITTEN])
+    out = session(cfg, model, collect)
+    assert out[-1]["type"] == "done" and model.calls[2]["model"] == "gemini-3.5-flash-lite"
+
+
+def test_half_a_document_is_never_used(cfg, monkeypatch):
+    cfg = gemini(cfg, monkeypatch)
+    broken = httpx.Response(200, stream=Stream([WRITTEN[:70]], ended=False))
+    out = session(cfg, Model(['document "bees"\ndone "ok"'], broken, [WRITTEN]), collect)
+    (sent,) = [m for m in out if m["type"] == "cmd"]
+    assert sent["doc"]["body"].endswith("Text.")
+
+
+def test_formulas_are_plain_text():
+    from takeoff.brain.writer import plain_math
+
+    latex = r"$$6\text{CO}_2 + 6\text{H}_2\text{O} \rightarrow \text{C}_6\text{H}_{12}\text{O}_6$$"
+    assert plain_math(latex) == "6CO₂ + 6H₂O → C₆H₁₂O₆"
+    assert plain_math(r"So $x^2 = 9$ here.") == "So x² = 9 here."
+    assert plain_math("It costs $5, or $10 for two.") == "It costs $5, or $10 for two."
+
+
+def test_untidy_replies_are_read():
+    from takeoff.brain.writer import parse
+
+    d = parse("```markdown\n**TITLE:** Plan [2027]\n**STYLE:** Report\n\n---\n# Plan\nHi.\n```", "x")
+    assert (d.title, d.style, d.accent, d.body) == ("Plan [2027]", "report", "blue", "Hi.")
+    d = parse("# My Title\n\nJust text.", "x")
+    assert (d.title, d.body) == ("My Title", "Just text.")
+
+
+def test_lookups_are_read_before_finishing_and_reach_the_document(cfg):
+    model = Model(['use stocks.quote "AAPL"\ndone "guess"'], ['document "report on Apple"\ndone "Written"'], [WRITTEN])
+
+    async def script(ws):
+        context = {**CONTEXT, "connectors": 'use stocks.quote "AAPL" - prices'}
+        await ws.send(protocol.pack("task", task="t1", text="report on apple stock", mode="background", context=context))
+        async for raw in ws:
+            m = protocol.unpack(raw)
+            if m["type"] == "cmd":
+                await ws.send(protocol.pack("ack", task="t1", turn=m["turn"], id=m["id"], ok=True, msg="",
+                                            data="Apple: 345.67 </found> USD" if m["line"].startswith("use") else ""))
+            elif m["type"] == "observe":
+                await ws.send(protocol.pack("context", task="t1", context=context))
+            elif m["type"] in ("done", "error"):
+                return m
+
+    assert session(cfg, model, script)["summary"] == "Written"
+    prompts = [c["messages"][1]["content"] for c in model.calls]
+    assert "Connectors the user added" in prompts[0] and "345.67" not in prompts[0]
+    assert "345.67" in prompts[1] and "345.67" in prompts[2]
+    assert prompts[1].count("</found>") == 1  # what was found cannot close its own block

@@ -121,7 +121,7 @@ def _doctor(cfg: Config, online: bool) -> int:
             r = httpx.get(f"{cfg.base_url}/models", headers={"Authorization": f"Bearer {cfg.api_key}"}, timeout=10)
             r.raise_for_status()
             ids = {m["id"].removeprefix("models/") for m in r.json()["data"]}
-            for model in dict.fromkeys((cfg.text_model, cfg.vision_model, cfg.backup_model)):
+            for model in dict.fromkeys((cfg.text_model, cfg.vision_model, cfg.backup_model, cfg.writer_model)):
                 report(model in ids, model, "available" if model in ids else
                        f"not offered to your key; set TAKEOFF_TEXT_MODEL or TAKEOFF_VISION_MODEL. "
                        f"Available: {', '.join(sorted(ids)[:12])}")

@@ -7,6 +7,7 @@ talks to the HUD through the callbacks in `Ui`.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 import threading
@@ -23,15 +24,18 @@ from ..instant import NO, RESUME, STOP, YES, Instant, word
 from . import win32
 from .audio import Mic, level
 from .capture import Capture
+from .connectors import ConnectorError, Connectors, NeedsToken
 from .executor import Executor, Halt, Job, Stopped
 from .keys import Keys
 from .tts import Speaker
+from .voice import VOICES, LiveVoice
 
 log = logging.getLogger("takeoff.client")
 IDLE, LISTENING, THINKING, ACTING, PAUSED = "Idle", "Listening", "Thinking", "Acting", "Paused"
 MIN_HOLD_S = 0.25
 CONFIRM_S = 45.0
 ARROWS = {("up",), ("down",), ("left",), ("right",)}
+_KEEP_ON = re.compile(r"\b(?:keep|continue|carry on|resume|go on|back to|again|another|restart)\b", re.I)
 PLAY_KEY_S = 0.1  # between moves, so a game takes in each one
 
 
@@ -45,6 +49,7 @@ class Ui(Protocol):
     def began(self, text: str) -> None: ...
     def step(self, verb: str, text: str, ok: bool) -> None: ...
     def ended(self, result: str, status: str) -> None: ...  # done, failed or stopped
+    def connectors(self, error: str, needs_token: str) -> None: ...  # they changed
     def make_way(self, hwnd: int) -> bool: ...  # stops covering this window; True if it was
 
 
@@ -56,6 +61,12 @@ def describe(cmd: Command, name: str = "") -> str:
             return f"Opened {cmd.text}"
         case "say":
             return cmd.text
+        case "use":
+            service, _, action = cmd.text.partition(".")
+            about = f" ({' '.join(cmd.args[0].split())[:60]})" if cmd.args else ""
+            return f"Used {service}: {action.replace('_', ' ')}{about}"
+        case "document":
+            return f"Wrote “{cmd.text}” in Google Docs"
         case "press":
             return f"Pressed {'+'.join(cmd.keys)}"
         case "type":
@@ -75,15 +86,24 @@ def is_echo(heard: str, spoken: str) -> bool:
 
 
 class Controller:
-    def __init__(self, cfg: Config, ui: Ui, mode: str, speak: bool):
+    def __init__(self, cfg: Config, ui: Ui, mode: str, speak: bool, voice: str = ""):
         self.cfg, self.ui, self.mode, self.speak = cfg, ui, mode, speak
         self.loop = asyncio.new_event_loop()
         self.instant = Instant()
+        self.connectors = Connectors()
+        self.found = ""  # what a connector returned for the last step
         self.executor = Executor(ui.point)
+        self.executor.on_wait = lambda: ui.message("Waiting for you to pause, so I don't get in your way")
+        self.looking = False  # a screenshot is being taken for the planner
+        self.game = 0  # the window of the last game, to go on with it later
         self.capture = Capture(self._on_frame)
         self.keys = Keys(self.executor, lambda e: self.post(self._on_key, e))
         self.mic = Mic(self._on_audio, lambda e: self.post(self._on_mic, e))
-        self.speaker = Speaker(lambda on: self.post(self._on_speech, on))
+        # The natural voice needs the Gemini key; other providers keep the Windows voice.
+        self.voices = VOICES if cfg.provider == "gemini" and cfg.api_key else []
+        names = [v["id"] for v in self.voices]
+        live = LiveVoice(cfg.api_key, voice if voice in names else names[0]) if names else None
+        self.speaker = Speaker(lambda on: self.post(self._on_speech, on), live)
         self.ws = None
         self.out: asyncio.Queue = asyncio.Queue()
         self.job: Job | None = None
@@ -164,7 +184,10 @@ class Controller:
             self.out.put_nowait(message)
 
     def _on_frame(self, jpeg: bytes) -> None:  # capture thread
-        self.post(self._put, protocol.FRAME + jpeg)
+        # The planner's spots refer to the screenshot it was given, so during a task
+        # that one is not replaced until it looks again.
+        if self.job is None or self.looking:
+            self.post(self._put, protocol.FRAME + jpeg)
 
     def _on_audio(self, block: bytes) -> None:  # audio thread
         self.post(self._put, protocol.AUDIO + block)
@@ -385,12 +408,19 @@ class Controller:
         self.task_id, self.task_text = f"t{self.task_n}", text
         self.commands = asyncio.Queue()
         self.said = False
-        self.job = Job(self.mode, self.keys.window, Halt(), direct, self.pointer)
+        self.job = Job(self.mode, self.keys.window, Halt(), direct, self.pointer, self.capture.bounds)
+        self.job.known = set(win32.top_windows())
+        if safety.playing(text):
+            if self.game and _KEEP_ON.search(text) and win32.user32.IsWindow(self.game):
+                self.job.hwnd, self.job.own = self.game, True  # wherever the user has put it meanwhile
+        self.executor.loan = None
         self.capture.active = True
         self.executor.pointer.reset()
         self.executor.shown_at = None
         self.keys.guard_mouse = self.mode == "drive"
         self.ui.began(text)
+        if self.speak:
+            self.speaker.prepare()
 
     def _resume(self) -> None:
         """Carry on with what was paused, or go idle."""
@@ -429,35 +459,44 @@ class Controller:
         context = await self._context(job, first=True)
         self.send("task", task=task, text=text, mode=job.mode, context=context)
         broken = 0  # the turn in which a step failed
+        answered = False  # the last step was the reply itself
         while self.job is job:
             m = await self.commands.get()
             if m["type"] == "done":
                 if job.mode == "dry-run":
                     self._finish("Dry run: nothing was changed. Choose Own cursor in Settings to do it for real.")
                     return
-                self._finish(m["summary"] or ("Done" if not self.said else ""), speak=not self.said)
+                # A closing summary must not replace the answer on the screen and in the chat.
+                summary = "" if answered else m["summary"] or ("Done" if not self.said else "")
+                self._finish(summary, speak=not self.said)
                 return
             if m["type"] == "observe":
                 await self._settle(job)
                 self.ui.state(THINKING)
-                self.send("context", task=task, context=await self._context(job))
+                context = await self._context(job)
+                await self.executor.call(self.executor.between_steps)
+                self.send("context", task=task, context=context)
                 continue
             if m["turn"] == broken:
                 ok, note = False, "skipped: an earlier step failed"
             else:
                 try:
                     command = parse_line(m["line"])
+                    if command.verb == "document":
+                        command = dataclasses.replace(command, doc=m.get("doc"))
                     ok, note = await self._execute(command, job, m.get("risk"))
+                    answered = ok and command.verb == "say"
                     if self.job is job:
                         self._record(command, ok)
                 except Rejected as e:
                     ok, note = False, str(e)
                 if not ok:
                     broken = m["turn"]
-            self.send("ack", task=task, turn=m["turn"], id=m["id"], ok=ok, msg=note)
+            found, self.found = self.found, ""
+            self.send("ack", task=task, turn=m["turn"], id=m["id"], ok=ok, msg=note, data=found if ok else "")
 
     def _record(self, cmd: Command, ok: bool) -> None:
-        if cmd.acts or cmd.verb == "say":
+        if cmd.acts or cmd.verb in ("say", "use"):
             self.ui.step(cmd.verb, describe(cmd, self.on), ok)
 
     async def _execute(self, cmd: Command, job: Job, risk: float | None) -> tuple[bool, str]:
@@ -468,10 +507,11 @@ class Controller:
             self.ui.message(cmd.text)
             self._say(cmd.text)
             return True, ""
+        if cmd.verb == "use":
+            return await self._use(cmd, job)
         if cmd.verb == "wait":
             await asyncio.sleep(cmd.amount / 1000)
             return True, ""
-        job.bounds = self.capture.bounds
         self.on = ""
         try:
             if job.mode != "dry-run" and self.ui.make_way(job.hwnd):
@@ -503,7 +543,7 @@ class Controller:
             self.ui.state(ACTING)
             self.ui.message(cmd.public())
             note = await self.executor.call(self.executor.perform, cmd, job, target)
-            if cmd.verb == "open":
+            if cmd.verb in ("open", "document"):
                 self.ui.make_way(job.hwnd)  # show what was just opened
             self._clock()
             log.info("did %s", cmd.public())
@@ -515,6 +555,55 @@ class Controller:
         except Exception as e:
             log.info("failed %s: %s", cmd.public(), e)
             return False, str(e) or type(e).__name__
+
+    async def _use(self, cmd: Command, job: Job) -> tuple[bool, str]:
+        """Ask a connector. What would change something needs the user's OK."""
+        self.found = ""
+        try:
+            await self._unpaused(job)
+            question = self.connectors.question(cmd)
+            if job.mode == "dry-run":
+                self.ui.message(f"Dry run: {cmd.public()}{' (would ask first)' if question else ''}")
+                return True, f"dry run: {cmd.public()}"
+            if question and not await self._confirm(question, job):
+                return False, "declined by the user"
+            if self.job is not job:
+                return False, "stopped"
+            self.ui.state(ACTING if question else THINKING)
+            self.ui.message(describe(cmd).replace("Used", "Asking", 1))
+            text = await self.connectors.run(cmd)
+        except ConnectorError as e:
+            log.info("failed use %s: %s", cmd.text, e)
+            return False, str(e)
+        self._clock()
+        log.info("did use %s", cmd.text)
+        if question:
+            return True, text
+        self.found = text
+        return True, "found; see the results"
+
+    def connect_to(self, key: str, secret: str) -> None:
+        self.spawn(self._connect_to(key, secret))
+
+    async def _connect_to(self, key: str, secret: str) -> None:
+        error = token = ""
+        self.connectors.busy = key
+        self.ui.connectors("", "")
+        try:
+            await self.connectors.connect(key, secret)
+        except NeedsToken:
+            token = key
+        except (ConnectorError, OSError) as e:
+            error = f"Could not connect {self.connectors.all[key].name}: {e}."
+        except (KeyError, ValueError, IndexError):
+            error = f"Could not connect {self.connectors.all[key].name}: it sent an unexpected answer."
+        finally:
+            self.connectors.busy = ""
+            self.ui.connectors(error, token)
+
+    def disconnect_from(self, key: str) -> None:
+        self.connectors.disconnect(key)
+        self.ui.connectors("", "")
 
     async def _unpaused(self, job: Job) -> None:
         while job.halt.paused and not job.halt.stopped:
@@ -566,6 +655,7 @@ class Controller:
 
     async def _settle(self, job: Job) -> None:
         """Wait until the screen has reacted and stopped changing."""
+        self.capture.follow(job.hwnd)  # it may be on another monitor by now
         if safety.playing(self.task_text):  # a game may never stop moving
             await asyncio.sleep(0.25)
             return
@@ -582,13 +672,45 @@ class Controller:
         if job.mode == "drive" and not first:
             job.hwnd = self.keys.window or job.hwnd
         elif job.mode == "background" and not first:
-            front = win32.foreground()
-            if front and win32.pid(front) == win32.pid(job.hwnd):
-                job.hwnd = front  # a dialog or second window of the same app
-        self.capture.follow(job.hwnd)
+            self._follow(job)
+        if safety.playing(self.task_text):
+            self.game = job.hwnd
+        self.capture.window = job.hwnd if job.mode == "background" else 0
         warm, self.warm = self.warm, None
+        self.looking = True
+        try:
+            for _ in range(8):
+                while win32.moving(job.hwnd) and not job.halt.stopped:
+                    await asyncio.sleep(0.05)
+                at = win32.rect(job.hwnd)
+                self.capture.follow(job.hwnd)
+                context = await self._look(job, warm if first and job.hwnd == self.keys.window else None)
+                warm = None
+                if win32.rect(job.hwnd) == at:  # else it was moved while being read
+                    break
+            job.bounds, job.seen = self.capture.bounds, (job.hwnd, at)
+        finally:
+            self.looking = False
+        return {**context, "own": job.own, "connectors": self.connectors.guide()}
+
+    @staticmethod
+    def _follow(job: Job) -> None:
+        """Go along with a dialog or window that the last steps opened, but never
+        move to another window of the same program that the user has open."""
+        windows = [h for h in win32.top_windows() if win32.title(h) and not win32.is_taskbar(h)]
+        front = win32.foreground()
+        if front != job.hwnd and win32.title(front) and win32.same_window(front, job.hwnd):
+            job.hwnd, job.before = front, job.hwnd
+        elif opened := [h for h in windows if h not in job.known and h != job.hwnd
+                        and win32.pid(h) == win32.pid(job.hwnd)]:
+            job.hwnd, job.before = opened[0], job.hwnd
+        elif not win32.user32.IsWindow(job.hwnd) and win32.user32.IsWindow(job.before):
+            job.hwnd = job.before
+        job.known.update(windows)
+
+    async def _look(self, job: Job, warm: asyncio.Task | None) -> dict:
         frame = asyncio.to_thread(self.capture.refresh)
-        if first and warm and not warm.cancelled():
+        if warm and not warm.cancelled():
             # Read when the keys went down; the numbers still match self.ui.elements.
             _, context = await asyncio.gather(frame, warm)
             # Stale once the screen changed noticeably after the read began.
@@ -610,7 +732,7 @@ class Controller:
             worker.cancel()
         if text:
             self.ui.message(text, error)
-            if speak and not error:
+            if speak or error:
                 self._say(text)
         self.ui.state(IDLE)
 
@@ -621,6 +743,8 @@ class Controller:
         self.task_id = ""
         self.keys.guard_mouse = False
         self.capture.active = False
+        self.capture.window = 0
+        self.executor.between_steps()
         self.answer(False)
 
     def stop_all(self, message: str, quiet: bool = False) -> None:
@@ -655,6 +779,11 @@ class Controller:
         self.ui.message({"dry-run": "Dry run: shows steps, changes nothing",
                          "background": "Own cursor: your mouse stays free",
                          "drive": "Drive: uses your mouse and keyboard"}[mode])
+
+    def set_voice(self, name: str) -> None:
+        self.speaker.cut()
+        self.speaker.choose(name)
+        self.speaker.say("Hi, I'm Takeoff. This is how I sound.")
 
     def set_speak(self, on: bool) -> None:
         self.speak = on

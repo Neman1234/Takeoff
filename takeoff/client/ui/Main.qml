@@ -11,7 +11,7 @@ Window {
     color: Look.air
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
 
-    property string page: "home"      // home, chat, settings
+    property string page: "home"      // home, chat, connectors, settings
     property string chat: ""          // the id of the open one
     readonly property var open: { app.revision; return chat ? app.chat(chat) : null }
     onOpenChanged: if (page === "chat" && (!open || !open.id)) page = "home"
@@ -67,7 +67,7 @@ Window {
             ListView {
                 id: list
                 objectName: "chats"
-                anchors { left: parent.left; right: parent.right; top: homeButton.bottom; bottom: gear.top; topMargin: 8; bottomMargin: 8; rightMargin: 1 }
+                anchors { left: parent.left; right: parent.right; top: homeButton.bottom; bottom: plug.top; topMargin: 8; bottomMargin: 8; rightMargin: 1 }
                 clip: true
                 model: app.chats
                 boundsBehavior: Flickable.StopAtBounds
@@ -126,6 +126,15 @@ Window {
             }
 
             Btn {
+                id: plug
+                objectName: "connectorsButton"
+                anchors { left: parent.left; right: parent.right; bottom: gear.top; leftMargin: 12; rightMargin: 12; bottomMargin: 4 }
+                height: 42
+                kind: win.page === "connectors" ? "quiet" : "bare"
+                icon_: "\uE71B"; text: "Connectors"
+                onFired: win.page = "connectors"
+            }
+            Btn {
                 id: gear
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 12 }
                 height: 42
@@ -172,9 +181,9 @@ Window {
                     Item { width: 1; height: 6 }
                     Text {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter
-                        height: 48
+                        height: app.question ? 100 : 48
                         text: app.question || (app.state === "Listening" ? "Let go when you've finished." : app.resting ? "Then let go. Try “open YouTube”." : app.message)
-                        textFormat: Text.PlainText; wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2; lineHeight: 1.2
+                        textFormat: Text.PlainText; wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: app.question ? 5 : 2; lineHeight: 1.2
                         font.family: Look.text; font.pixelSize: 15; color: app.isError ? Look.danger : Look.soft
                     }
                     Item { width: 1; height: 18 }
@@ -238,6 +247,11 @@ Window {
                         }
                     }
                 }
+            }
+
+            Page {
+                name: "connectors"
+                Connectors { anchors.fill: parent; dialog: dialog }
             }
 
             Page {

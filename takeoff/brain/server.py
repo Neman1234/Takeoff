@@ -29,6 +29,7 @@ class Session:
         self.planner: Planner | None = None
         self.job: asyncio.Task | None = None
         self.past: list[tuple[str, str]] = []
+        self.document = None  # the last one written
         self.background: set[asyncio.Task] = set()
 
     async def send(self, kind: str, **data) -> None:
@@ -69,7 +70,8 @@ class Session:
     async def on_message(self, m: dict) -> None:
         kind = m["type"]
         if kind == "ack" and self.planner and m.get("task") == self.planner.id:
-            self.planner.on_ack(int(m["turn"]), int(m["id"]), bool(m["ok"]), str(m.get("msg", "")))
+            self.planner.on_ack(int(m["turn"]), int(m["id"]), bool(m["ok"]), str(m.get("msg", "")),
+                                str(m.get("data", "")))
         elif kind == "context" and self.planner and m.get("task") == self.planner.id:
             self.planner.on_context(m["context"])
         elif kind == "audio.start":
@@ -111,7 +113,7 @@ class Session:
             await self.send("error", task=task_id, message=f"Add {self.cfg.missing_key} to .env, then restart Takeoff.")
             return
         self.planner = planner = Planner(self.cfg, self.provider, self.send, lambda: self.frame,
-                                         task_id, text, str(m.get("mode", "dry-run")), list(self.past))
+                                         task_id, text, str(m.get("mode", "dry-run")), list(self.past), self.document)
         try:
             summary = await planner.run(m.get("context") or {})
             self.past.append((text, summary or "done"))
@@ -131,6 +133,7 @@ class Session:
             await self.send("error", task=task_id, message=f"Internal error: {type(e).__name__}. See ~/.takeoff/takeoff.log")
         finally:
             del self.past[:-3]
+            self.document = planner.last
             if self.planner is planner:
                 self.planner = None
 

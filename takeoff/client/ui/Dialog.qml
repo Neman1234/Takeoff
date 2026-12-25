@@ -9,6 +9,10 @@ FocusScope {
     property string yes: ""
     property bool risky: true
     property var action: null
+    property bool wantsText: false
+    property string hint: ""
+    property string linkText: ""
+    property string link: ""
     property bool open: false
     anchors.fill: parent
     visible: opacity > 0
@@ -18,10 +22,25 @@ FocusScope {
 
     function ask(h, b, y, dangerous, then) {
         heading = h; body = b; yes = y; risky = dangerous; action = then
+        wantsText = false; field.text = ""
         open = true
         no.forceActiveFocus()
     }
+    // The same, with a field for something secret and a link to where it comes from.
+    function askText(h, b, y, placeholder, linkName, url, then) {
+        ask(h, b, y, false, then)
+        hint = placeholder; linkText = linkName; link = url
+        wantsText = true
+        field.forceActiveFocus()
+    }
     function close() { open = false }
+    function accept() {
+        const text = field.text.trim()
+        if (wantsText && !text) return
+        field.text = ""
+        close()
+        if (action) wantsText ? action(text) : action()
+    }
     Keys.onEscapePressed: close()
 
     Rectangle { anchors.fill: parent; color: "#14304a"; opacity: 0.28 }
@@ -41,12 +60,30 @@ FocusScope {
             spacing: 8
             Text { width: parent.width; text: d.heading; wrapMode: Text.Wrap; font.family: Look.display; font.pixelSize: 20; font.weight: Font.DemiBold; color: Look.ink }
             Text { width: parent.width; text: d.body; textFormat: Text.PlainText; wrapMode: Text.Wrap; font.family: Look.text; font.pixelSize: 14; lineHeight: 1.25; color: Look.soft }
+            Rectangle {
+                visible: d.wantsText
+                width: parent.width; height: 42; radius: 11
+                color: Look.paper; border.width: field.activeFocus ? 2 : 1; border.color: field.activeFocus ? Look.accent : Look.line
+                TextInput {
+                    id: field
+                    objectName: "dialogField"
+                    anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                    verticalAlignment: TextInput.AlignVCenter; clip: true; selectByMouse: true
+                    echoMode: TextInput.Password; maximumLength: 400
+                    font.family: Look.text; font.pixelSize: 14; color: Look.ink
+                    Accessible.name: d.hint
+                    KeyNavigation.tab: no
+                    Keys.onReturnPressed: d.accept()
+                    Text { visible: !field.text; anchors.verticalCenter: parent.verticalCenter; text: d.hint; font: field.font; color: Look.soft }
+                }
+            }
+            Btn { visible: d.wantsText; kind: "bare"; text: d.linkText; icon_: "\uE8A7"; onFired: Qt.openUrlExternally(d.link) }
             Item { width: 1; height: 8 }
             Row {
                 anchors.right: parent.right
                 spacing: 8
                 Btn { id: no; text: "Cancel"; onFired: d.close(); KeyNavigation.tab: ok }
-                Btn { id: ok; objectName: "dialogYes"; text: d.yes; kind: d.risky ? "danger" : "primary"; KeyNavigation.tab: no; onFired: { d.close(); if (d.action) d.action() } }
+                Btn { id: ok; objectName: "dialogYes"; text: d.yes; kind: d.risky ? "danger" : "primary"; KeyNavigation.tab: no; enabled: !d.wantsText || field.text.trim() !== ""; onFired: d.accept() }
             }
         }
     }

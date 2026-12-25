@@ -58,7 +58,7 @@ def run_client(cfg: Config, own_brain: bool = True) -> int:
     app.setQuitOnLastWindowClosed(False)
     settings = load_settings()
     bridge = Bridge()
-    controller = Controller(cfg, bridge, settings["mode"], settings["speak"])
+    controller = Controller(cfg, bridge, settings["mode"], settings["speak"], settings["voice"])
     companion = Companion(app, bridge, settings, controller)
     companion.show()
     controller.start()

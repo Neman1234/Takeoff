@@ -24,6 +24,7 @@ class Bridge(QObject):
     began_changed = Signal(str)
     step_changed = Signal(str, str, bool)
     ended_changed = Signal(str, str)
+    connectors_changed = Signal(str, str)
     window = 0  # the handle of the big window while it is open; only the Qt thread writes it
 
     def state(self, name: str) -> None:
@@ -52,6 +53,9 @@ class Bridge(QObject):
 
     def ended(self, result: str, status: str) -> None:
         self.ended_changed.emit(result, status)
+
+    def connectors(self, error: str, needs_token: str) -> None:
+        self.connectors_changed.emit(error, needs_token)
 
     def make_way(self, hwnd: int) -> bool:
         return win32.step_behind(self.window, hwnd)

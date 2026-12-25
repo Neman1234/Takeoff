@@ -38,13 +38,27 @@ Free Gemini keys: <https://aistudio.google.com/apikey>.
 
 **Chats.** Each request is saved with its result and steps in `%USERPROFILE%\.takeoff\history.json`, on this PC only. Open one to read it, run it again or delete it. Settings can delete them all, or turn saving off.
 
+**Voice.** Takeoff answers aloud with a natural voice; choose one, or turn it off, in Settings. It comes from Google's Gemini Live API and uses your Gemini key. Without internet, over the free limit, or with another provider, Takeoff uses the voice built into Windows.
+
 The microphone is open only while you hold the keys or while Takeoff is speaking.
 
 **Modes.** Takeoff starts in Dry run.
 
 - **Dry run** shows the steps and changes nothing.
-- **Own cursor** gives Takeoff its own blue cursor, so your mouse stays free. It presses controls through Windows accessibility. Where an app only accepts a real click, Takeoff borrows your pointer for a split second and puts it back. There is only one keyboard: when it types or uses shortcuts it brings its window to the front, so don't type at the same time.
+- **Own cursor** gives Takeoff its own blue cursor, so your mouse stays free. It presses controls through Windows accessibility. Where an app only accepts a real click, Takeoff borrows your pointer for a split second and puts it back. Web pages open in a browser window of its own, and it stays with that window, even if you move it to another monitor. Windows has only one keyboard focus: to type or use shortcuts, Takeoff waits until you have paused for a moment, uses its window, and gives the keyboard back as soon as you press a key or click your window.
 - **Drive** uses the real mouse and keyboard. Moving the mouse stops it.
+
+**Documents.** Ask for any document, such as "write a two-page report on solar power for my science class" or "make me a resume template". Takeoff writes it with Gemini 3.8 Flash and puts it, formatted, in a new Google Doc. You need to be signed in to Google in your default browser. To change it, say what to change: you get a new version, and the old one stays. It writes from what the model knows, so check facts and fill in anything in [square brackets]. Your clipboard is borrowed for the paste and then put back.
+
+**Connectors.** On the Connectors page you choose what Takeoff may look up directly:
+
+| Connector | Try | Needs |
+|---|---|---|
+| GitHub | "What are my latest repositories?", "Any open issues in Takeoff?" | GitHub's `gh` tool signed in on this PC, or a token you paste |
+| US stock market | "How is Apple doing today?", "Top gainers" | Nothing |
+| Weather | "Will it rain in Boston tomorrow?" | Nothing |
+
+They only read, except that GitHub can open an issue or comment, and Takeoff always asks before that. Stock data comes from Yahoo Finance's public web endpoints, which are unofficial: prices can be delayed and the service can change. What a connector finds goes to the AI model, private repositories included. A pasted token is encrypted by Windows for your account in `%USERPROFILE%\.takeoff\connectors.json`. To add a connector, write a class in `takeoff/client/connectors.py`.
 
 **Instant commands** skip the planner: scroll up/down, next/previous/new/close tab, zoom in/out, back, forward, refresh, undo, copy, paste, press *keys*, click, double click, type *text*, open *app or site*, again. Spoken ones still need speech to text first; typed ones use no network.
 
@@ -54,7 +68,8 @@ The microphone is open only while you hold the keys or while Takeoff is speaking
 
 - **Free limits.** Google lists 300 speech requests a day; the Flash limits for your account are in the AI Studio dashboard. To stretch them, Takeoff sends a text list of the window's controls and adds a screenshot only when that is not enough. It uses Gemini 3.5 Flash-Lite, and Gemini 3.8 Flash as a backup when that is busy or over its limit; speech moves to local Whisper.
 - **Google uses free-tier content to improve its products.** That includes your speech and screenshots, so avoid sensitive windows.
-- **What goes to Google:** your speech, the title and visible controls of the current window (including text in fields, never password fields), and sometimes a screenshot of that monitor. Windows of common password managers are blacked out; browser extensions are not.
+- **What goes to Google:** your speech, what Takeoff says aloud (when Speak replies is on), the title and visible controls of the current window (including text in fields, never password fields), and sometimes a screenshot of that monitor. Windows of common password managers are blacked out; browser extensions are not.
+- **Connectors** you add send your lookups to their own service, and what they find to Google.
 - **Nothing else is sent.** Frames stay in memory. Logs in `%USERPROFILE%\.takeoff` hold commands without typed text, though labels of clicked controls do appear.
 - **Fully local:** set `TAKEOFF_PROVIDER=ollama` and `TAKEOFF_STT=local`. Expect it to be slow without a GPU.
 - `TAKEOFF_PROVIDER=groq` with `TAKEOFF_STT=groq` also works with a `GROQ_API_KEY`. Takeoff never switches provider by itself.
