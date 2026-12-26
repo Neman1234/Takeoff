@@ -365,7 +365,7 @@ def companion(qt, monkeypatch, tmp_path):
     monkeypatch.setattr("takeoff.config.HOME", tmp_path)
     monkeypatch.setattr(cp, "save_settings", lambda s: None)
     posted = []
-    fake = type("C", (), {n: n for n in ("stop_all", "answer", "set_mode", "set_speak", "set_voice", "type_request")})()
+    fake = type("C", (), {n: n for n in ("stop_all", "answer", "set_mode", "set_speak", "set_voice", "type_request", "_say")})()
     fake.voices = [{"id": "Aoede", "name": "Aoede", "note": "x"}, {"id": "Puck", "name": "Puck", "note": "y"}]
     fake.post = lambda fn, *a: posted.append((fn, *a))
     from takeoff.client.connectors import Connectors
@@ -418,6 +418,40 @@ def test_closing_quits_and_minimizing_does_not(qt, companion):
     QTest.qWait(200)
     assert not win32.user32.IsIconic(int(companion.main.winId()))
     companion.main.close()
+    assert quits == [1]
+
+
+def test_closing_during_a_call_waits_for_its_end(qt, companion):
+    from PySide6.QtTest import QTest
+
+    quits = []
+    companion.app.quit_asked.disconnect()
+    companion.app.quit_asked.connect(lambda: quits.append(1))
+    companion.last.setInterval(50)
+    teams = companion.controller.connectors.all["teams"]
+    teams.call = call = type("Call", (), {"state": "in"})()
+    companion.show()
+
+    def over():
+        call.state = "done"
+        companion.bridge.connectors("", "")
+        QTest.qWait(200)
+
+    companion.main.close()
+    companion.bridge.connectors("", "")
+    QTest.qWait(200)
+    assert not companion.main.isVisible() and quits == []
+    assert companion.posted[-1][0] == "_say"
+    companion.app.expand()  # opened again: it stays on after the call
+    assert companion.main.isVisible()
+    over()
+    assert quits == []
+    call.state = "in"
+    companion.main.close()
+    companion.bridge.confirm("send it")  # a question must be seen
+    assert companion.main.isVisible()
+    companion.main.close()
+    over()
     assert quits == [1]
 
 
@@ -813,6 +847,69 @@ def test_connectors_page(qt, companion):
     companion.bridge.connectors("", "")
     QTest.qWait(50)
     assert inside(companion.main.contentItem(), "connect-stocks").property("text") == "Disconnect"
+
+
+def dialog_secret(companion):
+    return find(companion.main, "dialog").property("secret")
+
+
+def test_answers_go_into_the_call(control, fake_input):
+    from takeoff.client import meeting
+
+    heard, here = [], []
+    control._say = here.append
+
+    class Call:
+        state = "in"
+
+        async def speak(self, text):
+            if text == "broken":
+                raise meeting.CallError("muted")
+            heard.append(text)
+
+        def hush(self):
+            heard.append("(hush)")
+
+    async def go():
+        control.call = Call()
+        for text in ("Nine", "broken"):
+            control._reply(text)
+        control.private = True
+        control._reply("You own 10 Apple")
+        await asyncio.sleep(0.05)
+        control.stop_all("")
+        control.call = None
+        control.private = False
+        control._reply("later")
+
+    control.run(go())
+    assert heard == ["Nine", "(hush)"] and here == ["You own 10 Apple", "broken", "later"]
+
+
+def test_portfolio_card(qt, companion):
+    from PySide6.QtTest import QTest
+
+    hub = companion.app.controller.connectors
+    companion.show()
+    companion.main.setProperty("page", "connectors")
+    QTest.qWait(50)
+    root, field = companion.main.contentItem(), find(companion.main, "dialogField")
+    inside(root, "connect-portfolio").fired.emit()
+    assert field.property("text") == ""
+    assert find(companion.main, "dialogField").parentItem() and not dialog_secret(companion)
+    field.setProperty("text", "10 Apple")
+    find(companion.main, "dialogYes").fired.emit()
+    assert companion.posted == [("connect_to", "portfolio", "10 Apple")]
+    hub.all["portfolio"].restore({"secret": '[["AAPL", "Apple Inc.", 10, 150]]'})
+    hub.saved["portfolio"] = {}
+    companion.bridge.connectors("", "")
+    QTest.qWait(50)
+    inside(root, "edit-portfolio").fired.emit()
+    assert field.property("text") == "10 AAPL at 150"
+    inside(root, "connect-portfolio").fired.emit()  # deleting asks first
+    assert len(companion.posted) == 1
+    find(companion.main, "dialogYes").fired.emit()
+    assert companion.posted[-1] == ("disconnect_from", "portfolio")
 
 
 def test_a_closing_summary_does_not_replace_the_answer(control, fake_input):

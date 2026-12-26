@@ -265,7 +265,7 @@ def test_gemini_speech(cfg, monkeypatch):
     assert seen[0].url.host == "generativelanguage.googleapis.com"
     body = json.loads(seen[0].content)
     assert body["model"] == "gemini-transcribe-1"
-    assert body["generation_config"]["transcription_config"]["custom_vocabulary"] == ["Takeoff"]
+    assert body["generation_config"]["transcription_config"]["custom_vocabulary"] == ["Takeoff", "Anthropic"]
 
 
 @pytest.mark.parametrize("heard, meant", [
@@ -355,6 +355,34 @@ def test_untidy_replies_are_read():
     assert (d.title, d.style, d.accent, d.body) == ("Plan [2027]", "report", "blue", "Hi.")
     d = parse("# My Title\n\nJust text.", "x")
     assert (d.title, d.body) == ("My Title", "Just text.")
+
+
+@pytest.mark.parametrize("data, ok, turns, said", [
+    ("ACME: 110 USD", True, 2, ["Acme is public."]),  # there was something to read first
+    ("", False, 2, ["Acme is public."]),  # the lookup failed
+    ("", True, 1, ["Acme is private."])])  # a change was made: what it says about it is right
+def test_an_answer_waits_for_its_lookup(cfg, data, ok, turns, said):
+    model = Model(['use stocks.quote "Acme"\nsay "Acme is private."\ndone ""'], ['say "Acme is public."\ndone ""'])
+    heard = []
+
+    async def script(ws):
+        context = {**CONTEXT, "connectors": 'use stocks.quote "AAPL" - prices'}
+        await ws.send(protocol.pack("task", task="t1", text="acme stock price", mode="background", context=context))
+        async for raw in ws:
+            m = protocol.unpack(raw)
+            if m["type"] == "cmd":
+                use = m["line"].startswith("use")
+                if not use:
+                    heard.append(m["line"][5:-1])
+                await ws.send(protocol.pack("ack", task="t1", turn=m["turn"], id=m["id"], ok=ok or not use, msg="",
+                                            data=data if use else ""))
+            elif m["type"] == "observe":
+                await ws.send(protocol.pack("context", task="t1", context=context))
+            elif m["type"] in ("done", "error"):
+                return m
+
+    assert session(cfg, model, script)["type"] == "done"
+    assert heard == said and len(model.calls) == turns
 
 
 def test_lookups_are_read_before_finishing_and_reach_the_document(cfg):

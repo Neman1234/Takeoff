@@ -115,6 +115,7 @@ class Planner:
         stream = with_retry(self.provider, status, lambda: self.provider.stream(prompt.SYSTEM, user, image),
                             image is not None)
         finished, looked, wanted = None, False, None
+        early: list[str] = []  # what it wanted to say about a lookup it had not read yet
 
         async def handle(line: str) -> bool:
             """Act on one line; True ends the turn."""
@@ -135,6 +136,13 @@ class Planner:
             if cmd.verb == "document":
                 wanted = cmd  # written once this reply is complete
                 return False
+            if cmd.verb == "say" and any(c.verb == "use" for c in sent):
+                early.append(line)
+                return False
+            await pass_on(cmd, line)
+            return len(sent) >= MAX_COMMANDS
+
+        async def pass_on(cmd: Command, line: str) -> None:
             n = len(sent)
             self._acks[(turn, n)] = asyncio.get_running_loop().create_future()
             sent.append(cmd)
@@ -142,7 +150,6 @@ class Planner:
             score = await decide.risk(self.cfg, self.provider, self.text, cmd)
             await self.send("cmd", task=self.id, turn=turn, id=n, line=line, risk=score)
             log.info("turn %d +%d ms: %s", turn, (time.perf_counter() - t0) * 1000, cmd.public())
-            return len(sent) >= MAX_COMMANDS
 
         async def read() -> None:
             async for piece in stream:
@@ -160,6 +167,15 @@ class Planner:
             log.warning("the stream broke after %d commands: %s", len(sent), e)
         finally:
             await stream.aclose()
+        if early:
+            known = self.lookups
+            acks = [await asyncio.wait_for(asyncio.shield(self._acks[(turn, n)]), ACK_TIMEOUT_S) for n in range(len(sent))]
+            # Fine after a change that was made; a guess if there are results to read, or it failed.
+            if self.lookups == known and all(ok for ok, _ in acks):
+                for line in early:
+                    await pass_on(parse_line(line), line)
+            else:
+                log.info("turn %d: dropped an answer given before its lookup", turn)
         if wanted is not None:
             for n in range(len(sent)):  # what was just looked up goes into the document
                 await asyncio.wait_for(asyncio.shield(self._acks[(turn, n)]), ACK_TIMEOUT_S)

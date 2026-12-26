@@ -88,6 +88,7 @@ class App(QObject):
     open_asked = Signal()
     chats_changed = Signal()
     quit_asked = Signal()
+    stay_asked = Signal()
     connectors_changed = Signal()
     tokenNeeded = Signal(str)
 
@@ -233,6 +234,10 @@ class App(QObject):
     def connectTo(self, key: str, secret: str) -> None:
         self.controller.post(self.controller.connect_to, key, secret)
 
+    @Slot()
+    def leaveCall(self) -> None:
+        self.controller.post(self.controller.leave_call)
+
     @Slot(str)
     def disconnectFrom(self, key: str) -> None:
         self.controller.post(self.controller.disconnect_from, key)
@@ -277,6 +282,14 @@ class App(QObject):
     def request(self, text: str) -> None:
         self.controller.post(self.controller.type_request, text)
 
+    @Slot(result=bool)
+    def inCall(self) -> bool:
+        return self.controller.connectors.all["teams"].live
+
+    @Slot()
+    def stayInCall(self) -> None:
+        self.stay_asked.emit()
+
     @Slot()
     def quit(self) -> None:
         self.quit_asked.emit()
@@ -314,6 +327,12 @@ class Companion:
             lambda why: self.app.expand() if why == QSystemTrayIcon.ActivationReason.Trigger else None)
         self._menu()
         self.app.quit_asked.connect(qt.quit)
+        self.app.stay_asked.connect(self._stay)
+        self.staying = False  # closed during a call: turn off when the call ends
+        self.last = QTimer(self.app, singleShot=True, interval=8000)  # time to say that the call is over
+        self.last.timeout.connect(self._call_over)
+        bridge.connectors_changed.connect(
+            lambda *_: self.last.start() if self.staying and not self.app.inCall() and not self.last.isActive() else None)
         self.app.settings_changed.connect(self._sync_menu)
 
     def _load(self, name: str):
@@ -359,7 +378,18 @@ class Companion:
         self._forward()
         self.tray.show()
 
+    def _stay(self) -> None:
+        self.staying = True
+        text = "I'm staying in the call, and I'll turn off when it ends."
+        self.tray.showMessage("Takeoff", text + " Press Esc twice to leave now.")
+        self.controller.post(self.controller._say, text)
+
+    def _call_over(self) -> None:
+        if self.staying and not self.app.inCall():  # not opened again, and no new call
+            self.app.quit()
+
     def _forward(self) -> None:
+        self.staying = False
         if self.main.windowState() == Qt.WindowState.WindowMinimized:
             self.main.showNormal()
         self.main.show()
@@ -372,6 +402,8 @@ class Companion:
         """A question must not wait unseen behind the app Takeoff is working in."""
         if text:
             self.main.setProperty("page", "home")
+            if not self.main.isVisible():  # closed during a call
+                self._forward()
             win32.step_forward(int(self.main.winId()))
 
     def close(self) -> None:

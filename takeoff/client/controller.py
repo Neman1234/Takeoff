@@ -27,7 +27,7 @@ from .capture import Capture
 from .connectors import ConnectorError, Connectors, NeedsToken
 from .executor import Executor, Halt, Job, Stopped
 from .keys import Keys
-from . import play2048, solver2048
+from . import meeting, play2048, solver2048
 from .play2048 import Eye, Player, Unplayable
 from .tts import Speaker
 from .voice import VOICES, LiveVoice
@@ -36,6 +36,8 @@ log = logging.getLogger("takeoff.client")
 IDLE, LISTENING, THINKING, ACTING, PAUSED = "Idle", "Listening", "Thinking", "Acting", "Paused"
 MIN_HOLD_S = 0.25
 CONFIRM_S = 45.0
+# In a call, everybody hears the answers, except about these.
+PRIVATE = ("portfolio.", "github.", "teams.join", "teams.say", "teams.leave")
 ARROWS = {("up",), ("down",), ("left",), ("right",)}
 _KEEP_ON = re.compile(r"\b(?:keep|continue|carry on|resume|go on|back to|again|another|restart)\b", re.I)
 PLAY_KEY_S = 0.1  # between moves, so a game takes in each one
@@ -93,6 +95,8 @@ class Controller:
         self.loop = asyncio.new_event_loop()
         self.instant = Instant()
         self.connectors = Connectors()
+        self.connectors.all["teams"].start = self._join_call
+        self.call: meeting.Call | None = None  # the Teams call it is in
         self.found = ""  # what a connector returned for the last step
         self.executor = Executor(ui.point)
         self.executor.on_wait = lambda: ui.message("Waiting for you to pause, so I don't get in your way")
@@ -107,6 +111,7 @@ class Controller:
         self.voices = VOICES if cfg.provider == "gemini" and cfg.api_key else []
         names = [v["id"] for v in self.voices]
         live = LiveVoice(cfg.api_key, voice if voice in names else names[0]) if names else None
+        self.live_voice = live
         self.speaker = Speaker(lambda on: self.post(self._on_speech, on), live)
         self.ws = None
         self.out: asyncio.Queue = asyncio.Queue()
@@ -117,6 +122,7 @@ class Controller:
         self.commands: asyncio.Queue[dict] = asyncio.Queue()
         self.worker: asyncio.Task | None = None
         self.said = False  # something was spoken for this task
+        self.private = False  # it looked at something that only the user should hear about
         self.on = ""  # the name of the control the last step landed on
         self.confirming: asyncio.Future | None = None
         self.talk_t = 0.0  # when the talk keys went down; 0 when up
@@ -173,6 +179,9 @@ class Controller:
         self.spawn(self.executor.call(lambda: None))  # loads UI Automation now, not on the first command
         self.spawn(self._connection())
         self.loop.run_forever()
+        if self.call and self.call.state != "done":  # leave properly, and keep the notes
+            self.call.leave()
+            self.loop.run_until_complete(asyncio.wait(list(self.background), timeout=2.5))
         for task in list(self.background):
             task.cancel()
         self.loop.run_until_complete(asyncio.gather(*self.background, return_exceptions=True))
@@ -266,11 +275,14 @@ class Controller:
         elif event == "release":
             self._release()
         elif event == "panic":
+            self.leave_call()
             self.stop_all("Stopped")
         elif event == "takeover":
             self.stop_all("Stopped: you moved the mouse")
 
     def _talk(self) -> None:
+        if self.call:
+            self.call.hush()
         self.spoken = self.speaker.text if self.speaker.speaking else ""
         self.speaker.cut()
         if self.job:
@@ -412,6 +424,7 @@ class Controller:
         self.task_id, self.task_text = f"t{self.task_n}", text
         self.commands = asyncio.Queue()
         self.said = False
+        self.private = False
         self.job = Job(self.mode, self.keys.window, Halt(), direct, self.pointer, self.capture.bounds)
         self.job.known = set(win32.top_windows())
         if safety.playing(text):
@@ -607,7 +620,7 @@ class Controller:
             self._clock()
             self.said = True
             self.ui.message(cmd.text)
-            self._say(cmd.text)
+            self._reply(cmd.text)
             return True, ""
         if cmd.verb == "use":
             return await self._use(cmd, job)
@@ -671,6 +684,8 @@ class Controller:
                 return False, "declined by the user"
             if self.job is not job:
                 return False, "stopped"
+            if cmd.text.startswith(PRIVATE):
+                self.private = True
             self.ui.state(ACTING if question else THINKING)
             self.ui.message(describe(cmd).replace("Used", "Asking", 1))
             text = await self.connectors.run(cmd)
@@ -680,9 +695,31 @@ class Controller:
         self._clock()
         log.info("did use %s", cmd.text)
         if question:
+            self.ui.connectors("", "")  # the page may show what changed
             return True, text
         self.found = text
         return True, "found; see the results"
+
+    def _join_call(self, url: str) -> meeting.Call:
+        last = ""
+
+        def changed() -> None:
+            nonlocal last
+            self.ui.connectors("", "")
+            if call.state != last and call.state in ("lobby", "done"):  # the user has to do or know something
+                self._say(call.note if call.error or call.state == "lobby" else "I left the call.")
+            last = call.state
+            if self.job is None or call.state != "in":
+                self.ui.message(call.note, call.error)
+
+        voice = self.live_voice.name if self.live_voice else ""
+        self.call = call = meeting.Call(self.cfg, url, voice, changed)
+        self.spawn(call.run())
+        return call
+
+    def leave_call(self) -> None:
+        if self.call:
+            self.call.leave()
 
     def connect_to(self, key: str, secret: str) -> None:
         self.spawn(self._connect_to(key, secret))
@@ -750,6 +787,20 @@ class Controller:
     def answer(self, allowed: bool) -> None:
         if self.confirming and not self.confirming.done():
             self.confirming.set_result(allowed)
+
+    def _reply(self, text: str) -> None:
+        """Answer the user: in the call, if Takeoff is in one."""
+        if self.call and self.call.state == "in" and not self.private:
+            self.spawn(self._reply_in_call(text))
+        else:
+            self._say(text)
+
+    async def _reply_in_call(self, text: str) -> None:
+        try:
+            await self.call.speak(text)
+        except meeting.CallError as e:
+            log.info("answered here, not in the call: %s", e)
+            self._say(text)
 
     def _say(self, text: str) -> None:
         if self.speak:
@@ -852,6 +903,8 @@ class Controller:
     def stop_all(self, message: str, quiet: bool = False) -> None:
         """Emergency stop: no further input is sent after this returns, except to
         release a button or key that is already down."""
+        if self.call:
+            self.call.hush()
         worker = self.worker
         busy = self.job is not None
         if busy:

@@ -33,7 +33,7 @@ Free Gemini keys: <https://aistudio.google.com/apikey>.
 | Press Ctrl+Space during a task | Pauses it. Say something new to replace it, "continue" to resume, or "stop" |
 | Click Stop, or press Esc twice within a second | Stops everything |
 | Minimize the window | Takeoff keeps running and Ctrl+Space still works |
-| Close the window (X) | Turns Takeoff off |
+| Close the window (X) | Turns Takeoff off. During a Teams call it stays in the call, still answers Ctrl+Space, and turns off when the call ends |
 | Right-click the tray icon | Modes, typed requests, quit |
 
 **Chats.** Each request is saved with its result and steps in `%USERPROFILE%\.takeoff\history.json`, on this PC only. Open one to read it, run it again or delete it. Settings can delete them all, or turn saving off.
@@ -56,9 +56,13 @@ The microphone is open only while you hold the keys or while Takeoff is speaking
 |---|---|---|
 | GitHub | "What are my latest repositories?", "Any open issues in Takeoff?" | GitHub's `gh` tool signed in on this PC, or a token you paste |
 | US stock market | "How is Apple doing today?", "Top gainers" | Nothing |
-| Weather | "Will it rain in Boston tomorrow?" | Nothing |
+| My portfolio | "How's my portfolio?", "I bought 5 more Nvidia at 180" | A list you type, such as `10 Apple at 150, 5 Nvidia` |
+| Weather | "Will it rain tomorrow?" | Your town |
+| Microsoft Teams calls | Copy the meeting link, then "join my Teams call" | Chrome or Edge, and everyone's agreement |
 
-They only read, except that GitHub can open an issue or comment, and Takeoff always asks before that. Stock data comes from Yahoo Finance's public web endpoints, which are unofficial: prices can be delayed and the service can change. What a connector finds goes to the AI model, private repositories included. A pasted token is encrypted by Windows for your account in `%USERPROFILE%\.takeoff\connectors.json`. To add a connector, write a class in `takeoff/client/connectors.py`.
+**Teams calls.** Takeoff joins as a guest named "Takeoff - AI notetaker" that everyone can see, and someone in the call has to let it in. It says hello and that it is taking notes, answers aloud when somebody says "Takeoff, ...", and says what you tell it to ("tell them I'll be five minutes late"). Otherwise it stays muted. While it is in a call, what you ask with Ctrl+Space is answered in the call too, for everyone to hear, except about your portfolio and GitHub; the Takeoff window can be minimized. Its camera shows only its icon. Say "leave the call" (or press Esc twice) and it writes a recap in the `Takeoff meetings` folder in your user folder. Speech becomes text on your PC; the text goes to the AI model. Tell everyone first and use it only if they all agree: recording or transcribing people without consent is illegal in many places. The notes do not say who spoke. Some meetings do not let guests in.
+
+They only read, except that GitHub can open an issue or comment, and Takeoff can correct your portfolio list; it always asks before either. The portfolio is a list on your PC, not your broker account: Takeoff cannot see that account or trade, so update the list when you buy or sell. Stock data comes from Yahoo Finance's public web endpoints, which are unofficial: prices can be delayed and the service can change. What a connector finds goes to the AI model, private repositories included. A pasted token and your portfolio list are encrypted by Windows for your account in `%USERPROFILE%\.takeoff\connectors.json`. To add a connector, write a class in `takeoff/client/connectors.py`.
 
 **Instant commands** skip the planner: scroll up/down, next/previous/new/close tab, zoom in/out, back, forward, refresh, undo, copy, paste, press *keys*, click, double click, type *text*, open *app or site*, again. Spoken ones still need speech to text first; typed ones use no network.
 
@@ -103,4 +107,5 @@ Settings are described in `.env.example`. Run the tests with `pip install -e .[d
 
 - **Ctrl+Space also triggers something else:** another program registered it first. Close that program and restart Takeoff.
 - **It talks over itself or interrupts itself:** there is no echo cancellation. Use headphones, lower the volume, or turn off Speak replies.
+- **Teams calls** are written down on this PC with the larger `small.en` speech model (a 480 MB download the first time). It needs about 5 seconds per sentence, and 10 to 30 or more while a game or something else keeps the PC busy.
 - **Local speech is slow:** set `TAKEOFF_LOCAL_WHISPER=tiny.en` (faster, less accurate).

@@ -90,19 +90,25 @@ class LiveVoice:
     def stream(self, text: str, cut: threading.Event) -> Iterator[bytes]:
         """16-bit sound as it arrives. Stops when `cut` is set. Raises VoiceError."""
         text = text.replace("<", " ").replace(">", " ")
-        heard = False
+        heard, models, again = False, (), self._ws is not None
         try:
-            self.open()
-            try:
-                for sound in self._read(text, cut):
-                    heard = True
-                    yield sound
-            except VoiceError as e:
-                if heard:
-                    raise
-                log.info("trying the other voice model: %s", e)
-                self.open(MODELS[1:])
-                yield from self._read(text, cut)
+            while True:
+                try:
+                    self.open(models)
+                    for sound in self._read(text, cut):
+                        heard = True
+                        yield sound
+                    if heard or cut.is_set():
+                        return
+                    self.drop()
+                    raise VoiceError("it came back empty")  # the second model does this at times
+                except VoiceError as e:
+                    if heard or models == MODELS[1:] or not self.ready:
+                        raise
+                    # A session that was idle may have been closed: the same model again, in a new one.
+                    models = MODELS if again and "ConnectionClosed" in str(e) else MODELS[1:]
+                    again = False
+                    log.info("voice: %s; trying %s", e, models[0])
         except VoiceError:
             self._rest = time.monotonic() + REST_S
             raise

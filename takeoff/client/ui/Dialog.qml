@@ -10,6 +10,7 @@ FocusScope {
     property bool risky: true
     property var action: null
     property bool wantsText: false
+    property bool secret: true
     property string hint: ""
     property string linkText: ""
     property string link: ""
@@ -22,7 +23,7 @@ FocusScope {
 
     function ask(h, b, y, dangerous, then) {
         heading = h; body = b; yes = y; risky = dangerous; action = then
-        wantsText = false; field.text = ""
+        wantsText = false; secret = true; field.text = ""; linkText = ""
         open = true
         no.forceActiveFocus()
     }
@@ -32,6 +33,12 @@ FocusScope {
         hint = placeholder; linkText = linkName; link = url
         wantsText = true
         field.forceActiveFocus()
+    }
+    // The same for something that may be read, with what it says now.
+    function askPlain(h, b, y, placeholder, now, then) {
+        askText(h, b, y, placeholder, "", "", then)
+        secret = false
+        field.text = now
     }
     function close() { open = false }
     function accept() {
@@ -69,7 +76,7 @@ FocusScope {
                     objectName: "dialogField"
                     anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                     verticalAlignment: TextInput.AlignVCenter; clip: true; selectByMouse: true
-                    echoMode: TextInput.Password; maximumLength: 400
+                    echoMode: d.secret ? TextInput.Password : TextInput.Normal; maximumLength: d.secret ? 400 : 2000
                     font.family: Look.text; font.pixelSize: 14; color: Look.ink
                     Accessible.name: d.hint
                     KeyNavigation.tab: no
@@ -77,7 +84,7 @@ FocusScope {
                     Text { visible: !field.text; anchors.verticalCenter: parent.verticalCenter; text: d.hint; font: field.font; color: Look.soft }
                 }
             }
-            Btn { visible: d.wantsText; kind: "bare"; text: d.linkText; icon_: "\uE8A7"; onFired: Qt.openUrlExternally(d.link) }
+            Btn { visible: d.wantsText && d.linkText !== ""; kind: "bare"; text: d.linkText; icon_: "\uE8A7"; onFired: Qt.openUrlExternally(d.link) }
             Item { width: 1; height: 8 }
             Row {
                 anchors.right: parent.right

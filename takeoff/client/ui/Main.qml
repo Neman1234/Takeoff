@@ -16,7 +16,10 @@ Window {
     readonly property var open: { app.revision; return chat ? app.chat(chat) : null }
     onOpenChanged: if (page === "chat" && (!open || !open.id)) page = "home"
 
-    onClosing: app.quit()
+    onClosing: close => {
+        if (app.inCall()) { close.accepted = false; win.hide(); app.stayInCall() }
+        else app.quit()
+    }
 
     Item {
         id: everything

@@ -153,7 +153,7 @@ class STT:
                 "model": GEMINI_MODEL,
                 "input": [{"type": "audio", "data": audio, "mime_type": "audio/wav"}],
                 "generation_config": {"transcription_config": {"language_codes": [self.cfg.language],
-                                                                 "custom_vocabulary": [NAME]}},
+                                                                 "custom_vocabulary": [NAME, "Anthropic"]}},
             },
         )
         self._check(r)
