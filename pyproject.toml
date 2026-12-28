@@ -23,6 +23,7 @@ dependencies = [
   "comtypes>=1.4.8; sys_platform == 'win32'",
   "python-dotenv>=1.0",
   "markdown-it-py>=3.0",
+  "wasmtime>=30",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +36,7 @@ takeoff = "takeoff.cli:main"
 include = ["takeoff*"]
 
 [tool.setuptools.package-data]
-"takeoff.client" = ["ui/*"]
+"takeoff.client" = ["ui/*", "gambit/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

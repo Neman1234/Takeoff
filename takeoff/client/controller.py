@@ -28,7 +28,7 @@ from .capture import Capture
 from .connectors import ConnectorError, Connectors, NeedsToken
 from .executor import Executor, Halt, Job, Stopped
 from .keys import Keys
-from . import meeting, play2048, solver2048
+from . import meeting, play2048, playchess, solver2048
 from .play2048 import Eye, Player, Unplayable
 from .tts import Speaker
 from .voice import VOICES, LiveVoice
@@ -110,6 +110,8 @@ class Controller:
         self.looking = False  # a screenshot is being taken for the planner
         self.game = 0  # the window of the last game, to go on with it later
         self.game_2048 = False  # that game was 2048
+        self.chess = None  # the chess engine, once it was needed
+        self.game_chess = False  # the last game was chess
         self.took_over = False  # 2048 was played here while the planner had the task
         self.capture = Capture(self._on_frame)
         self.keys = Keys(self.executor, lambda e: self.post(self._on_key, e))
@@ -481,6 +483,8 @@ class Controller:
         job, task = self.job, self.task_id
         self.ui.state(THINKING)
         self.executor.hover(job)
+        if playchess.named(text) or (self.game_chess and safety.playing(text) and _KEEP_ON.search(text) and not play2048.named(text)):
+            return await self._chess(job, text)
         solo = job.mode != "dry-run" and safety.playing(text) and (
             play2048.named(text) or (self.game_2048 and job.hwnd == self.game and bool(_KEEP_ON.search(text))))
         below = 0  # play only once the board holds less than this, so after a new game was started
@@ -537,6 +541,43 @@ class Controller:
             found, self.found = self.found, ""
             self.send("ack", task=task, turn=m["turn"], id=m["id"], ok=ok, msg=note, data=found if ok else "")
 
+    async def _chess(self, job: Job, text: str) -> None:
+        """Play a bot with the user's own engine. The AI is not asked for anything."""
+        if no := playchess.refusal(text):
+            self._finish(no, speak=True)
+            return
+        if job.mode == "dry-run":
+            self._finish("Dry run: I would play chess against a bot on chess.com.")
+            return
+        game = None
+        try:
+            self.ui.message("Getting ready to play chess")
+            if self.chess is None:
+                from .chessengine import Engine
+
+                self.chess = await asyncio.to_thread(Engine)
+            self.chess.new_game()
+            job.web = self.game_chess = True
+            await self.web.start()
+            self.web.show(front=False)
+            game = playchess.Game(self.web, self.chess, lambda: self._unpaused(job), self.ui.message)
+            await game.open(playchess.level(text), playchess.fresh(text))
+            self._clock()
+            self.ui.state(ACTING)
+            result = await game.play()
+        except Stopped:
+            return
+        except Exception as e:  # e.g. the window was closed
+            log.info("chess failed: %s: %s", type(e).__name__, e)
+            if self.job is job:
+                self._finish(f"I had to stop playing chess: {e}", error=True)
+            return
+        if self.job is not job:
+            return
+        log.info("chess: %s after %d moves", result, game.made)
+        self.ui.step("press", f"Played {game.made} moves of chess", True)
+        self._finish(f"{result}, in {game.made} moves.", speak=True)
+
     async def _solo_2048(self, job: Job, text: str, below: int, first: bool = False) -> tuple[bool, int]:
         """Play 2048 without the planner, if its board can be seen. Returns (the task
         has ended, below). The planner stays in charge of menus and new games."""
@@ -571,7 +612,7 @@ class Controller:
                 board = await call(player.start, play2048.LOAD_S)
             if board is None:
                 return False, below
-            self.game, self.game_2048 = job.hwnd, True
+            self.game, self.game_2048, self.game_chess = job.hwnd, True, False
             stuck = not solver2048.best_move(board)
             if first and (stuck or (play2048.fresh(text) and play2048.total(board) > 8)):
                 return False, play2048.total(board)  # the planner starts a new game first
