@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QSystemTrayIcon
 
 from ..config import save_settings
 from . import win32
+from .chessgame import ChessGame
 from .history import History
 from .hud import COLORS, Bridge, GhostCursor, dot_icon
 
@@ -319,8 +320,15 @@ class Companion:
 
         self.engine = QQmlApplicationEngine()
         self.engine.rootContext().setContextProperty("app", self.app)
+        self.chess = ChessGame()
+        self.engine.rootContext().setContextProperty("chess", self.chess)
         self.engine.rootContext().setContextProperty("calmMotion", animations_off())
         self.main = self._load("Main.qml")
+
+        bridge.chess_changed.connect(self.chess.hear)
+        self.chess.asked.connect(self._show_chess)
+        self.main.pageChanged.connect(self._page)
+        self.main.visibleChanged.connect(self._page)
 
         self.app.open_asked.connect(self._forward)
         bridge.confirm_changed.connect(self._asked)
@@ -406,6 +414,15 @@ class Companion:
         self.main.requestActivate()
         self._cover()
 
+    def _page(self, *_) -> None:
+        """Moves can be spoken while the board is open."""
+        if self.main:
+            self.bridge.chess_open = self.main.isVisible() and self.main.property("page") == "chess"
+
+    def _show_chess(self) -> None:
+        self.main.setProperty("page", "chess")
+        self._forward()
+
     def _asked(self, text: str) -> None:
         """A question must not wait unseen behind the app Takeoff is working in."""
         if text:
@@ -418,7 +435,8 @@ class Companion:
         """The window goes before the data it shows."""
         self.tray.hide()
         self.ghost.close()
-        self.bridge.window = 0
+        self.bridge.window, self.bridge.chess_open = 0, False
+        self.chess.close()
         self.main = None
         shiboken6.delete(self.engine)
 

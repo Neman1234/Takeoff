@@ -11,7 +11,7 @@ Window {
     color: Look.air
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
 
-    property string page: "home"      // home, chat, connectors, settings
+    property string page: "home"      // home, chat, chess, connectors, settings
     property string chat: ""          // the id of the open one
     readonly property var open: { app.revision; return chat ? app.chat(chat) : null }
     onOpenChanged: if (page === "chat" && (!open || !open.id)) page = "home"
@@ -70,7 +70,7 @@ Window {
             ListView {
                 id: list
                 objectName: "chats"
-                anchors { left: parent.left; right: parent.right; top: homeButton.bottom; bottom: plug.top; topMargin: 8; bottomMargin: 8; rightMargin: 1 }
+                anchors { left: parent.left; right: parent.right; top: homeButton.bottom; bottom: board.top; topMargin: 8; bottomMargin: 8; rightMargin: 1 }
                 clip: true
                 model: app.chats
                 boundsBehavior: Flickable.StopAtBounds
@@ -128,6 +128,15 @@ Window {
                 }
             }
 
+            Btn {
+                id: board
+                objectName: "chessButton"
+                anchors { left: parent.left; right: parent.right; bottom: plug.top; leftMargin: 12; rightMargin: 12; bottomMargin: 4 }
+                height: 42
+                kind: win.page === "chess" ? "quiet" : "bare"
+                icon_: "\uE7FC"; text: "Chess"
+                onFired: win.page = "chess"
+            }
             Btn {
                 id: plug
                 objectName: "connectorsButton"
@@ -250,6 +259,11 @@ Window {
                         }
                     }
                 }
+            }
+
+            Page {
+                name: "chess"
+                Chess { anchors.fill: parent; dialog: dialog }
             }
 
             Page {

@@ -118,11 +118,11 @@ def test_never_plays_away_from_the_bots_page(engine, monkeypatch):
 
 
 def test_which_requests_are_a_game():
-    for text in ("play chess", "Play chess against the hardest bot", "beat the computer at chess", "win a game of chess"):
+    for text in ("play chess", "play chess with me", "Play chess against the hardest bot", "beat the computer at chess", "win a game of chess"):
         assert pc.named(text) and not pc.refusal(text)
     for text in ("how do I play chess", "play a chess video", "who is the chess champion", "play 2048"):
         assert not pc.named(text)
-    for text in ("play chess against my friend", "play a rated chess game", "play chess online against people", "play chess with me"):
+    for text in ("play chess against my friend", "play a rated chess game", "play chess online against people"):
         assert pc.named(text) and pc.refusal(text)
     assert (pc.level("play chess"), pc.level("easy chess"), pc.level("play the hardest chess bot")) == (2, 0, 3)
 

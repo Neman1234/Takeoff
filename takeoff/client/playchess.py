@@ -21,7 +21,6 @@ _LEVEL = ((3, r"master|grandmaster|hardest|strongest|toughest|best bot|impossibl
           (1, r"intermediate|medium|normal|average"), (0, r"beginner|easy|easiest|weak"))
 _PEOPLE = re.compile(r"\b(people|persons?|humans?|friends?|strangers?|someone|somebody|real players?|other players?|rated|ranked|tournament|"
                      r"lichess|my (?:brother|sister|dad|mom|teacher|classmate|partner)s?)\b", re.I)
-_ME = re.compile(r"\b(?:with|against|versus|vs\.?|beat) me\b", re.I)
 _ASKING = re.compile(r"^\W*(?:how|what|who|when|where|why|is|are|did|does|teach|explain|tell)\b", re.I)
 _FRESH = re.compile(r"\b(new game|start over|restart|another|again|rematch)\b", re.I)
 
@@ -39,9 +38,7 @@ def named(text: str) -> bool:
 def refusal(text: str) -> str:
     if _PEOPLE.search(text):
         return ("I only play chess against computer bots. Using an engine against real people is cheating, and it can get your "
-                "account banned. Say play chess, and I will take on a bot.")
-    if _ME.search(text):
-        return "I can't play against you yet, only against computer bots. For a game against your engine, open your Gambit chess trainer page."
+                "account banned. Say play chess for a game against me.")
     return ""
 
 

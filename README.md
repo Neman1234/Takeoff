@@ -70,7 +70,9 @@ They only read, except that GitHub can open an issue or comment, and Takeoff can
 
 **Confirmations.** Takeoff asks before it sends, deletes, pays, signs in, types into a password field or command line, or closes a window. Click Allow, or hold Ctrl+Space and say yes. Destructive shell commands and browser developer tools are blocked. These checks look for risky words and controls, so they can miss an unusual one: watch it in Drive.
 
-**Chess:** say "play chess", or "play chess against the hardest bot" (also easy, medium, advanced). Takeoff plays a bot on chess.com in its own browser window with Gambit, a chess engine that combines move search with a small neural network and runs on your PC. It picks the strongest bot of that level that is free without an account, and it can carry on a bot game that is already open there. It only plays bots: using an engine against people is cheating, so it refuses.
+**Chess:** say "play chess" or open Chess in the sidebar to play against Takeoff in the app. Drag the pieces, or say your move: "knight to f3", "e2 to e4", "castle". There are four levels, hints, take back, and either colour; your game is kept when you close Takeoff. Takeoff never speaks during a game, even with Speak replies on. The opponent is Gambit, a chess engine that combines move search with a small neural network. It runs on your PC and needs no internet; only spoken moves use speech recognition.
+
+Takeoff can also play for you against a computer: say "play chess against a bot" (easy, medium, advanced or hardest) and it plays on chess.com in its own browser window. It picks the strongest bot of that level that is free without an account, and it can carry on a bot game that is already open there. It only plays bots: using an engine against people is cheating, so it refuses.
 
 **2048:** say "play 2048", "play 2048 until you get 512" or "keep playing". Takeoff reads the board and picks each move on your PC, without asking the AI. If it cannot see a board, it opens play2048.co. It stops at the 2048 tile; say "keep playing" to go on.
 

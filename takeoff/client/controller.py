@@ -28,7 +28,7 @@ from .capture import Capture
 from .connectors import ConnectorError, Connectors, NeedsToken
 from .executor import Executor, Halt, Job, Stopped
 from .keys import Keys
-from . import meeting, play2048, playchess, solver2048
+from . import chesstalk, meeting, play2048, playchess, solver2048
 from .play2048 import Eye, Player, Unplayable
 from .tts import Speaker
 from .voice import VOICES, LiveVoice
@@ -57,6 +57,8 @@ class Ui(Protocol):
     def step(self, verb: str, text: str, ok: bool) -> None: ...
     def ended(self, result: str, status: str) -> None: ...  # done, failed or stopped
     def connectors(self, error: str, needs_token: str) -> None: ...  # they changed
+    def chess(self, text: str) -> None: ...  # said about the built-in game
+    chess_open: bool  # its board is showing
     def make_way(self, hwnd: int) -> bool: ...  # stops covering this window; True if it was
 
 
@@ -411,6 +413,11 @@ class Controller:
         if self.job and said in RESUME:
             self._resume()
             return
+        if self._about_chess(text):
+            self.stop_all("", quiet=True)
+            self.ui.chess(text)
+            self._finish("")
+            return
         command = self.instant.parse(text)
         self.stop_all("", quiet=True)
         if command is not None:
@@ -421,6 +428,12 @@ class Controller:
         else:
             self._begin(text, direct=False)
             self.worker = self.spawn(self._task(text))
+
+    def _about_chess(self, text: str) -> bool:
+        """For the board in this app. A bot on chess.com is a task like any other."""
+        if playchess.named(text) or chesstalk.opening(text):
+            return not chesstalk.online(text) and not playchess.refusal(text)
+        return self.ui.chess_open is True and bool(chesstalk.spoken(text) or chesstalk.command(text))
 
     def type_request(self, text: str) -> None:
         self.released_t = time.perf_counter()
@@ -570,13 +583,13 @@ class Controller:
         except Exception as e:  # e.g. the window was closed
             log.info("chess failed: %s: %s", type(e).__name__, e)
             if self.job is job:
-                self._finish(f"I had to stop playing chess: {e}", error=True)
+                self._finish(f"I had to stop playing chess: {e}", error=True, quiet=True)
             return
         if self.job is not job:
             return
         log.info("chess: %s after %d moves", result, game.made)
         self.ui.step("press", f"Played {game.made} moves of chess", True)
-        self._finish(f"{result}, in {game.made} moves.", speak=True)
+        self._finish(f"{result}, in {game.made} moves.")  # chess is a quiet game
 
     async def _solo_2048(self, job: Job, text: str, below: int, first: bool = False) -> tuple[bool, int]:
         """Play 2048 without the planner, if its board can be seen. Returns (the task
@@ -1018,7 +1031,7 @@ class Controller:
 
     # --- ending ------------------------------------------------------------------
 
-    def _finish(self, text: str, error: bool = False, speak: bool = False) -> None:
+    def _finish(self, text: str, error: bool = False, speak: bool = False, quiet: bool = False) -> None:
         self._clock()
         worker = self.worker
         if self.job:
@@ -1028,7 +1041,7 @@ class Controller:
             worker.cancel()
         if text:
             self.ui.message(text, error)
-            if speak or error:
+            if (speak or error) and not quiet:
                 self._say(text)
         self.ui.state(IDLE)
 

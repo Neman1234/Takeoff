@@ -36,7 +36,7 @@ takeoff = "takeoff.cli:main"
 include = ["takeoff*"]
 
 [tool.setuptools.package-data]
-"takeoff.client" = ["ui/*", "gambit/*"]
+"takeoff.client" = ["ui/*", "ui/pieces/*", "gambit/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
