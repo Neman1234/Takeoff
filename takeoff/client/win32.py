@@ -468,6 +468,47 @@ def step_forward(hwnd: int) -> None:
         user32.SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
 
 
+def put_away(hwnd: int, x: int) -> None:
+    """Off the screen, the taskbar and Alt+Tab, but still a visible window to its own program."""
+    style = user32.GetWindowLongPtrW(hwnd, -20)
+    user32.SetWindowLongPtrW(hwnd, -20, (style | 0x80 | 0x08000000) & ~0x40000)  # TOOLWINDOW, NOACTIVATE, not APPWINDOW
+    user32.SetWindowPos(hwnd, 1, x, 0, 0, 0, 0x1 | 0x10 | 0x20)
+
+
+def _other_monitor(hwnd: int) -> tuple[int, int, int, int]:
+    """A monitor without this window if there is one, else the one with it."""
+    found = []
+    proc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(w.RECT), ctypes.c_void_p)
+
+    def each(_m, _dc, r, _p):
+        found.append((r[0].left, r[0].top, r[0].right, r[0].bottom))
+        return 1
+
+    ctypes.windll.user32.EnumDisplayMonitors(None, None, proc(each), None)
+    own = monitor_rect(hwnd)
+    return next((m for m in found if m != own), own)
+
+
+def bring_back(hwnd: int, front: bool = True) -> None:
+    """Undo put_away. Without `front` it is seen, but the keyboard stays where it is."""
+    style = user32.GetWindowLongPtrW(hwnd, -20)
+    user32.ShowWindow(hwnd, 0)  # the taskbar only notices the change while it is hidden
+    user32.SetWindowLongPtrW(hwnd, -20, (style & ~(0x80 | 0x08000000)) | 0x40000)
+    left, top, right, bottom = monitor_rect(0) if front else _other_monitor(foreground())
+    wide, high = min(1500, (right - left) * 9 // 10), min(1000, (bottom - top) * 85 // 100)
+    x, y = (left + right - wide) // 2, top + (bottom - top - high) // 3
+    user32.SetWindowPos(hwnd, 0, x, y, wide, high, 0x10 | 0x20)
+    user32.ShowWindow(hwnd, 5 if front else 8)  # 8: without activating it
+    if front:
+        activate(hwnd)
+    else:  # Windows raises a window of a program in the background only this way
+        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+    for _ in range(6):  # a monitor with another scale resizes it a moment after it arrives
+        time.sleep(0.05)
+        user32.SetWindowPos(hwnd, 0, x, y, wide, high, 0x4 | 0x10)
+
+
 def click_through(hwnd: int) -> None:
     style = user32.GetWindowLongPtrW(hwnd, -20)
     user32.SetWindowLongPtrW(hwnd, -20, style | 0x08000000 | 0x80 | 0x80000 | 0x20)

@@ -41,6 +41,7 @@ class Planner:
         self.steps: list[str] = []
         self.facts: list[tuple[str, str]] = []  # what connectors found: (command, result)
         self.lookups = 0
+        self.notes: list[str] = []  # what the model wants to remember
         self._acks: dict[tuple[int, int], asyncio.Future] = {}
         self._asked: dict[tuple[int, int], str] = {}
         self._context: asyncio.Queue[dict] = asyncio.Queue()
@@ -61,14 +62,15 @@ class Planner:
     async def run(self, context: dict) -> str:
         asked = failed = False
         note, silent, stuck = "", 0, 0
+        seen: dict[tuple, int] = {}  # the same steps on the same screen
         play = playing(self.text)
         turns = 1 if self.mode == "dry-run" else max(self.cfg.max_turns, PLAY_TURNS) if play else self.cfg.max_turns
         for turn in range(1, turns + 1):
             started = time.monotonic()
             jpeg = self.frame()
             image = jpeg if jpeg and decide.needs_image(self.cfg, self.text, context, turn, asked, failed) else None
-            user = prompt.build(self.text, self.mode, context, self.steps, self.past, image is not None, note, play, self.facts)
-            known = self.lookups
+            user = prompt.build(self.text, self.mode, context, self.steps, self.past, image is not None, note, play, self.facts, self.notes)
+            known, noted = self.lookups, len(self.notes)
             sent, finished, asked = await self._turn(turn, user, image)
             results = await self._results(turn, sent)
             failed = any(not ok for _, ok, _ in results)
@@ -76,7 +78,8 @@ class Planner:
             for cmd, ok, msg in results:
                 # Numbers change every turn, so record what the control was.
                 on = f" ({names[cmd.element]})" if cmd.element in names else ""
-                self.steps.append(f"{cmd.public()}{on} -> {'ok' if ok else 'FAILED'}{': ' + msg if msg else ''}")
+                what = f'browse "{cmd.text[:300]}"' if cmd.verb == "browse" else cmd.public()
+                self.steps.append(f"{what}{on} -> {'ok' if ok else 'FAILED'}{': ' + msg if msg else ''}")
             # It has not read what it just looked up yet, so it cannot be finished.
             if finished is not None and not failed and (
                     self.lookups == known or sent[-1].verb == "document"):
@@ -87,10 +90,17 @@ class Planner:
             if play and stuck == PLAY_FAILS:
                 why = next((msg for _, ok, msg in results if not ok and msg), "no move worked")
                 raise TaskFailed(f"I can't reach the game: {why}. Click on the game, then ask again.")
-            silent = silent + 1 if not sent and not asked else 0
+            silent = silent + 1 if not sent and not asked and len(self.notes) == noted else 0
             if silent == 2:
                 raise TaskFailed("the model did not give usable commands")
             note = "Your last reply had no valid command. Use the command format exactly." if silent else ""
+            if sent and not play:
+                same = (tuple((c.public(), c.text) for c in sent), repr(context.get("elements"))[:20000], context.get("text", ""))
+                seen[same] = seen.get(same, 0) + 1
+                if seen[same] == 4:
+                    raise TaskFailed("I got stuck: the same step keeps changing nothing." + self._so_far())
+                if seen[same] > 1:
+                    note = prompt.LOOP_NOTE
             if turn < turns:
                 await self.send("observe", task=self.id, turn=turn, frame=True)
                 async with asyncio.timeout(ACK_TIMEOUT_S):  # the user may have paused it
@@ -103,7 +113,10 @@ class Planner:
             return "Dry run finished."
         if play:
             return "Taking a break from the game. Say keep playing to go on."
-        raise TaskFailed(f"not finished after {turns} turns")
+        raise TaskFailed(f"I stopped after {turns} rounds without finishing." + self._so_far())
+
+    def _so_far(self) -> str:
+        return " What I found: " + "; ".join(self.notes[-6:])[:500] if self.notes else ""
 
     async def _turn(self, turn: int, user: str, image: bytes | None):
         """Stream one reply. Returns (commands sent, done summary or None, look asked)."""
@@ -131,6 +144,9 @@ class Planner:
             if cmd.verb == "look":
                 looked = True
                 return True
+            if cmd.verb == "note":
+                self.notes.append(cmd.text[:600])
+                return False
             if wanted is not None:
                 return False  # it was written for a screen that the document will replace
             if cmd.verb == "document":

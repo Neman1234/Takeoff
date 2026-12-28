@@ -22,7 +22,7 @@ from .presence import Presence
 
 DRIFT_PX = 30  # pointer movement that counts as the user taking over
 GLIDE_S = 0.2  # how long the drawn cursor takes to reach its target
-PAUSE_S = 1.5  # the user counts as busy until this long after their last input
+PAUSE_S = 4.0  # the user counts as busy until this long after their last input
 MAX_WAIT_S = 600.0  # how long to wait for a busy user
 RECENT_S = 10.0  # a user this recently active gets the keyboard back between looks
 KEY_PACE_S = 0.012  # faster than this and some apps drop or repeat characters
@@ -91,6 +91,7 @@ class Job:
     seen: tuple[int, tuple[int, int, int, int]] | None = None  # the window and where it was in that screenshot
     known: set[int] = field(default_factory=set)  # windows that were there at the last look
     own: bool = False  # the window was opened by this task, so it is not one the user works in
+    web: bool = False  # it works in Takeoff's own browser now, not in `hwnd`
     before: int = 0  # the window to go back to when this one closes
 
 
@@ -661,4 +662,5 @@ class Executor:
             job.own, job.before = job.hwnd not in before, old
         if job.mode == "background" and win32.same_window(win32.foreground(), job.hwnd):
             self._lend(front, job)
+            self.between_steps()  # what opened must not catch the user's typing
         return f"opened {shown}"

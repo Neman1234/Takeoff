@@ -129,6 +129,15 @@ Flickable {
         }
         Line {}
         Option {
+            title: "Takeoff's browser"; note: "Works on websites without taking your keyboard or mouse. Sign in to Google there once, so Takeoff can write emails."
+            Row {
+                spacing: 8
+                Btn { objectName: "signInBrowser"; text: "Sign in"; onFired: app.signInBrowser() }
+                Btn { objectName: "showBrowser"; text: "Show"; onFired: app.showBrowser() }
+            }
+        }
+        Line {}
+        Option {
             title: "Shortcuts"; note: "Hold Ctrl+Space to talk. Press it during a task to pause. Press Esc twice to stop everything."
         }
         Option {

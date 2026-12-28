@@ -406,3 +406,16 @@ def test_lookups_are_read_before_finishing_and_reach_the_document(cfg):
     assert "Connectors the user added" in prompts[0] and "345.67" not in prompts[0]
     assert "345.67" in prompts[1] and "345.67" in prompts[2]
     assert prompts[1].count("</found>") == 1  # what was found cannot close its own block
+
+
+def test_notes_are_kept_and_reach_the_next_turn(cfg):
+    model = Model(['note "American, $157"\n'], ['done "American is cheapest"'])
+    lines, last, _ = session(cfg, model, drive)
+    assert lines == [] and last["type"] == "done"
+    assert "American, $157" in str(model.calls[-1])
+
+
+def test_repeating_a_step_that_changes_nothing_ends_the_task(cfg):
+    model = Model(*[["click #1\n"]] * 12)
+    lines, last, _ = session(cfg, model, drive)
+    assert last["type"] == "error" and "stuck" in str(last) and len(lines) == 4

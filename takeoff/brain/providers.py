@@ -252,7 +252,7 @@ async def with_retry(provider: Provider, status, make, image: bool):
             if other != used and provider.available(other):
                 await status("That model is busy; trying the backup")
                 continue
-            if e.retry_s > 30:
+            if e.retry_s > 65:  # per-minute limits pass; daily ones do not
                 raise
             await status(f"Model busy: waiting {_human(e.retry_s)}")
             await asyncio.sleep(e.retry_s + 0.3)

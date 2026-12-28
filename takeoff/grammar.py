@@ -14,7 +14,7 @@ MAX_TYPE = 2000
 MAX_LINE = 8000
 
 POINTING = {"click", "double", "right"}
-ACTING = POINTING | {"type", "press", "scroll", "drag", "open", "document"}
+ACTING = POINTING | {"type", "press", "scroll", "drag", "open", "document", "browse"}
 
 KEYS = {
     "enter", "tab", "esc", "space", "backspace", "delete", "insert", "home", "end",
@@ -66,6 +66,10 @@ class Command:
             return f"drag {self.x} {self.y} {self.x2} {self.y2}"
         if self.verb == "wait":
             return f"wait {self.amount}"
+        if self.verb == "browse":  # an address can hold a whole email
+            return "browse " + re.sub(r"^https?://|[?#].*$", "", self.text, flags=re.S)[:80]
+        if self.verb == "note":
+            return "note"
         if self.verb == "use":
             return f"use {self.text}" + (f" {quote(self.args[0][:80])}" if self.args else "")
         return f'{self.verb} "{self.text}"' if self.text else self.verb
@@ -82,7 +86,7 @@ _PRESS = re.compile(r"^press\s+(\S+)$", re.I)
 _SCROLL = re.compile(r"^scroll\s+(up|down)(?:\s+(\d+))?(?:\s+at\s+(\d+)[ ,]+(\d+))?$", re.I)
 _DRAG = re.compile(r"^drag\s+(\d+)[ ,]+(\d+)\s+(\d+)[ ,]+(\d+)$", re.I)
 _WAIT = re.compile(r"^wait\s+(\d+)$", re.I)
-_SAYING = re.compile(rf"^(say|done|open|document)\s+{_QUOTED}$", re.I | re.S)
+_SAYING = re.compile(rf"^(say|done|open|document|browse|note)\s+{_QUOTED}$", re.I | re.S)
 # Models often leave out "use"; the dot makes it clear anyway.
 _USE = re.compile(rf"^(?:use\s+)?([a-z]\w*\.[a-z]\w*)((?:\s+{_QUOTED})*)$", re.I | re.S)
 _ESCAPES = {"n": "\n", "t": "\t", "r": "", '"': '"', "\\": "\\"}

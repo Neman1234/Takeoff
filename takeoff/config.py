@@ -122,7 +122,7 @@ class Config:
             vision=_choice("TAKEOFF_VISION", "auto", ("auto", "always", "never")),
             decider=_choice("TAKEOFF_DECIDER", "local", ("local", "model")),
             port=_number("TAKEOFF_PORT", 8765, 1024, 65535),
-            max_turns=_number("TAKEOFF_MAX_TURNS", 8, 1, 30),
+            max_turns=_number("TAKEOFF_MAX_TURNS", 40, 1, 80),
         )
 
     @property

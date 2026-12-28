@@ -160,6 +160,8 @@ def _press(cmd: Command, target: Target, task: str, in_shell: bool) -> Verdict:
     if keys in ASK_KEYS:
         return _ask(f"press {'+'.join(keys)} ({ASK_KEYS[keys]})")
     main = keys[-1]
+    if main == "enter" and "ctrl" in keys and target.process in BROWSERS:
+        return _ask("press Ctrl+Enter, which sends the message on many sites")
     if main == "enter":
         if in_shell:
             return _ask("run the command line")

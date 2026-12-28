@@ -282,6 +282,14 @@ class App(QObject):
     def request(self, text: str) -> None:
         self.controller.post(self.controller.type_request, text)
 
+    @Slot()
+    def showBrowser(self) -> None:
+        self.controller.post(self.controller.show_browser)
+
+    @Slot()
+    def signInBrowser(self) -> None:
+        self.controller.post(self.controller.sign_in_browser)
+
     @Slot(result=bool)
     def inCall(self) -> bool:
         return self.controller.connectors.all["teams"].live

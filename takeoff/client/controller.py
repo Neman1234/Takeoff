@@ -13,11 +13,12 @@ import re
 import threading
 import time
 from typing import Callable, Protocol
+from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from .. import protocol, safety
+from .. import config, protocol, safety
 from ..config import Config, load_token
 from ..grammar import Command, Rejected, parse_line
 from ..instant import NO, RESUME, STOP, YES, Instant, word
@@ -31,11 +32,13 @@ from . import meeting, play2048, solver2048
 from .play2048 import Eye, Player, Unplayable
 from .tts import Speaker
 from .voice import VOICES, LiveVoice
+from .web import NEEDS_ACCOUNT, Web, WebError, is_search
 
 log = logging.getLogger("takeoff.client")
 IDLE, LISTENING, THINKING, ACTING, PAUSED = "Idle", "Listening", "Thinking", "Acting", "Paused"
 MIN_HOLD_S = 0.25
 CONFIRM_S = 45.0
+LONG_CONFIRM_S = 600.0  # a long task may ask when the user is not looking
 # In a call, everybody hears the answers, except about these.
 PRIVATE = ("portfolio.", "github.", "teams.join", "teams.say", "teams.leave")
 ARROWS = {("up",), ("down",), ("left",), ("right",)}
@@ -63,6 +66,8 @@ def describe(cmd: Command, name: str = "") -> str:
     match cmd.verb:
         case "open":
             return f"Opened {cmd.text}"
+        case "browse":
+            return "Went on in Takeoff's browser" if cmd.text == "here" else f"Visited {urlsplit(cmd.text).hostname or cmd.text}"
         case "say":
             return cmd.text
         case "use":
@@ -98,6 +103,8 @@ class Controller:
         self.connectors.all["teams"].start = self._join_call
         self.call: meeting.Call | None = None  # the Teams call it is in
         self.found = ""  # what a connector returned for the last step
+        self.web = Web(config.HOME / "browser")  # its own browser, for work on websites
+        self.web.on_closed = self._browser_closed
         self.executor = Executor(ui.point)
         self.executor.on_wait = lambda: ui.message("Waiting for you to pause, so I don't get in your way")
         self.looking = False  # a screenshot is being taken for the planner
@@ -182,6 +189,7 @@ class Controller:
         if self.call and self.call.state != "done":  # leave properly, and keep the notes
             self.call.leave()
             self.loop.run_until_complete(asyncio.wait(list(self.background), timeout=2.5))
+        self.loop.run_until_complete(self.web.close())
         for task in list(self.background):
             task.cancel()
         self.loop.run_until_complete(asyncio.gather(*self.background, return_exceptions=True))
@@ -628,6 +636,9 @@ class Controller:
             await asyncio.sleep(cmd.amount / 1000)
             return True, ""
         self.on = ""
+        if cmd.verb == "browse" or (job.web and cmd.verb not in ("open", "document")):
+            return await self._on_web(cmd, job, risk)
+        job.web = False
         try:
             if job.mode != "dry-run" and self.ui.make_way(job.hwnd):
                 await asyncio.sleep(0.08)  # until the app is really the one on top
@@ -670,6 +681,82 @@ class Controller:
         except Exception as e:
             log.info("failed %s: %s", cmd.public(), e)
             return False, str(e) or type(e).__name__
+
+    async def _on_web(self, cmd: Command, job: Job, risk: float | None) -> tuple[bool, str]:
+        """A step in Takeoff's own browser. The same safety rules; the user's windows,
+        keyboard and mouse are not involved."""
+        try:
+            await self._unpaused(job)
+            if job.mode == "dry-run":
+                self.ui.message(f"Dry run: {cmd.public()}")
+                return True, f"dry run: {cmd.public()}"
+            self.ui.state(ACTING)
+            if cmd.verb == "browse":
+                self.ui.message(describe(cmd).replace("Visited", "Visiting", 1))
+                if cmd.text == "here":
+                    if not self.web.running:
+                        return False, "that page is not open any more"
+                    note = ""
+                else:
+                    host = urlsplit(cmd.text).hostname or "another site"
+                    # A page or an email could tell the model to carry what it read somewhere else.
+                    if self.private and host not in NEEDS_ACCOUNT and not await self._confirm(
+                            f"visit {host}, after reading private pages", job):
+                        return False, "declined by the user"
+                    await self.web.start()
+                    if not is_search(cmd.text):
+                        self.web.show(front=False)
+                    note = await self.web.browse(cmd.text)
+                job.web = True
+            else:
+                target = await self.web.inspect(cmd)
+                self.on = target.name if cmd.verb != "press" else ""
+                # Text put into a page never sends anything by itself, so its line breaks are harmless.
+                judged = dataclasses.replace(cmd, text=" ".join(cmd.text.split())) if cmd.verb == "type" else cmd
+                verdict = safety.assess(judged, target, self.task_text, risk)
+                if verdict.action == safety.DENY:
+                    self.ui.message(f"Blocked: {verdict.reason}", True)
+                    return False, f"blocked: {verdict.reason}"
+                if verdict.action == safety.CONFIRM:
+                    draft = await self.web.draft()
+                    reason = f"{verdict.reason}. The email goes {draft}" if draft else f"{verdict.reason} on {urlsplit(self.web.url).hostname}"
+                    if not await self._confirm(reason, job):
+                        return False, "declined by the user"
+                    now = await self.web.inspect(cmd)
+                    if (now.name, now.role, now.password) != (target.name, target.role, target.password) or await self.web.draft() != draft:
+                        return False, "the page changed; look again"
+                    self.ui.state(ACTING)
+                self.ui.message(cmd.public())
+                note = await self.web.perform(cmd)
+            if urlsplit(self.web.url).hostname in NEEDS_ACCOUNT:
+                self.private = True  # never read out in a call
+            self._clock()
+            log.info("did %s", "browse" if cmd.verb == "browse" else cmd.public())
+            return True, note
+        except WebError as e:
+            log.info("failed %s: %s", "browse" if cmd.verb == "browse" else cmd.public(), e)
+            return False, str(e)
+
+    def _browser_closed(self) -> None:
+        if self.job and self.job.web:
+            self.stop_all("Stopped, because you closed Takeoff's browser")
+
+    def show_browser(self) -> None:
+        if not self.web.show():
+            self.ui.message("Takeoff's browser is not open. It opens when a task needs a website.")
+
+    def sign_in_browser(self) -> None:
+        self.spawn(self._sign_in())
+
+    async def _sign_in(self) -> None:
+        if self.job and self.job.web:
+            self.stop_all("Stopped")
+        await self.web.close()  # one profile, one program at a time
+        try:
+            await asyncio.to_thread(self.web.sign_in)
+            self.ui.message("Sign in, then close that window")
+        except (WebError, OSError) as e:
+            self.ui.message(str(e), True)
 
     async def _use(self, cmd: Command, job: Job) -> tuple[bool, str]:
         """Ask a connector. What would change something needs the user's OK."""
@@ -756,7 +843,7 @@ class Controller:
         self.ui.confirm(reason)
         self._say(f"Shall I {reason}?")
         try:
-            allowed = await asyncio.wait_for(self.confirming, CONFIRM_S)
+            allowed = await asyncio.wait_for(self.confirming, LONG_CONFIRM_S if job.web else CONFIRM_S)
         except TimeoutError:
             allowed = False
         finally:
@@ -808,6 +895,12 @@ class Controller:
 
     async def _settle(self, job: Job) -> None:
         """Wait until the screen has reacted and stopped changing."""
+        if job.web:
+            try:
+                await self.web.settle()
+            except WebError:
+                pass  # looking at it says what is wrong
+            return
         self.capture.follow(job.hwnd)  # it may be on another monitor by now
         if safety.playing(self.task_text):  # a game may never stop moving
             await asyncio.sleep(0.25)
@@ -822,6 +915,14 @@ class Controller:
             await asyncio.sleep(0.03)
 
     async def _context(self, job: Job, first: bool = False) -> dict:
+        if job.web:
+            try:
+                seen, picture = await self.web.look()
+            except WebError as e:
+                seen, picture = {"window": f"Takeoff's browser: {e}", "process": "Takeoff's browser", "elements": []}, None
+            if picture:
+                self._put(protocol.FRAME + picture)
+            return {**seen, "own": True, "connectors": self.connectors.guide()}
         if job.mode == "drive" and not first:
             job.hwnd = self.keys.window or job.hwnd
         elif job.mode == "background" and not first:
@@ -844,7 +945,8 @@ class Controller:
             job.bounds, job.seen = self.capture.bounds, (job.hwnd, at)
         finally:
             self.looking = False
-        return {**context, "own": job.own, "connectors": self.connectors.guide()}
+        return {**context, "own": job.own, "connectors": self.connectors.guide(),
+                "browser": self.web.title if self.web.running and self.web.url not in ("", "about:blank") else ""}
 
     @staticmethod
     def _follow(job: Job) -> None:
